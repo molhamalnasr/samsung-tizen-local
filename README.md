@@ -25,6 +25,18 @@
 
 ---
 
+## Screenshots
+
+| Home Assistant Integration Overview | On-TV 60s Pair Mode |
+| :---: | :---: |
+| ![Home Assistant Integration Overview](./docs/images/ha-integration-overview.png) | ![On-TV 60s Pair Mode](./docs/images/tv-pair-mode.png) |
+
+| TV Device Controls & Diagnostics | Linked Q-Series Soundbar Controls |
+| :---: | :---: |
+| ![TV Device Controls](./docs/images/ha-tv-device.png) | ![Soundbar Device Controls](./docs/images/ha-soundbar-device.png) |
+
+---
+
 ## Why Samsung Tizen Local?
 
 | Capability | Samsung Tizen Local | Native `:8001`/`:8002` Only | SmartThings Cloud | Open SDB (`:26201`) |
