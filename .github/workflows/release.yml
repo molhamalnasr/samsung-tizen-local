@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify TV Agent & Home Assistant integration tests
+        run: |
+          node tests/tv_agent/test_agent.js
+          uv run --no-project --with pytest --with pytest-asyncio --with aiohttp --with pyyaml \
+            pytest tests/ha_integration -v
+      - name: Build generic secret-free .wgt release artifact
+        run: |
+          python3 scripts/build_wgt.py --generic --boot-attrs --out dist/samsung-tizen-local-agent.wgt
+          sha256sum dist/samsung-tizen-local-agent.wgt > dist/samsung-tizen-local-agent.wgt.sha256
+      - name: Publish GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/samsung-tizen-local-agent.wgt
+            dist/samsung-tizen-local-agent.wgt.sha256

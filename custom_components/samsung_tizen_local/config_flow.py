@@ -1,0 +1,330 @@
+"""Config flow for Samsung Tizen Local."""
+
+from __future__ import annotations
+
+import contextlib
+from typing import Any
+
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.const import CONF_HOST, CONF_NAME
+from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .adapters.ip_control import IPControlError, SamsungIPControlClient
+from .adapters.rest_info import SamsungRestInfoClient
+from .adapters.soundbar_discovery import async_discover_soundbars, async_probe_soundbar_host
+from .adapters.soundbar_ip_control import SamsungSoundbarIPControlClient
+from .adapters.tizen_agent import (
+    TizenAgentAuthError,
+    TizenAgentClient,
+    TizenAgentError,
+    TizenAgentPairError,
+    async_pair_with_code,
+)
+from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteError
+from .const import (
+    CONF_AGENT_PAIR_CODE,
+    CONF_AGENT_PORT,
+    CONF_AGENT_TOKEN,
+    CONF_IP_CONTROL_PORT,
+    CONF_IP_CONTROL_TOKEN,
+    CONF_KICKSTART_AGENT,
+    CONF_MAC,
+    CONF_PROFILE_ID,
+    CONF_SOUNDBAR_HOST,
+    CONF_SOUNDBAR_MODEL,
+    CONF_SOUNDBAR_NAME,
+    CONF_SOUNDBAR_PORT,
+    CONF_SOUNDBAR_TOKEN,
+    CONF_WS_PORT,
+    CONF_WS_TOKEN,
+    DEFAULT_AGENT_PORT,
+    DEFAULT_NAME,
+    DEFAULT_SOUNDBAR_NAME,
+    DEFAULT_SOUNDBAR_PORT,
+    DEFAULT_WS_PORT,
+    DOMAIN,
+)
+from .profiles import detect_profile
+
+
+class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Handle multi-step local pairing and agent setup."""
+
+    VERSION = 1
+
+    def __init__(self) -> None:
+        self._data: dict[str, Any] = {}
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            session = async_get_clientsession(self.hass)
+            rest = SamsungRestInfoClient(host, session=session)
+            info = await rest.async_get_device_info()
+            if info is None:
+                errors["base"] = "cannot_connect"
+            else:
+                device = info.get("device") if isinstance(info.get("device"), dict) else {}
+                profile = detect_profile(info)
+                unique_id = str(device.get("duid") or device.get("id") or host)
+                await self.async_set_unique_id(unique_id)
+                self._abort_if_unique_id_configured()
+
+                self._data = {
+                    CONF_HOST: host,
+                    CONF_NAME: user_input.get(CONF_NAME) or str(device.get("name") or DEFAULT_NAME),
+                    CONF_MAC: user_input.get(CONF_MAC) or str(device.get("wifiMac") or ""),
+                    CONF_PROFILE_ID: profile.profile_id,
+                    CONF_IP_CONTROL_PORT: profile.ip_control_port,
+                    CONF_WS_PORT: profile.ws_port,
+                    CONF_AGENT_PORT: profile.agent_port,
+                    CONF_KICKSTART_AGENT: True,
+                }
+                return await self.async_step_pair_ip_control()
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_HOST): str,
+                vol.Optional(CONF_NAME): str,
+                vol.Optional(CONF_MAC): str,
+            }
+        )
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+
+    async def async_step_pair_ip_control(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input.get("skip_ip_control"):
+                return await self.async_step_pair_ws()
+            port = int(user_input.get(CONF_IP_CONTROL_PORT) or self._data[CONF_IP_CONTROL_PORT])
+            client = SamsungIPControlClient(self._data[CONF_HOST], port=port)
+            try:
+                token = await client.async_pair()
+                self._data[CONF_IP_CONTROL_PORT] = port
+                self._data[CONF_IP_CONTROL_TOKEN] = token
+                return await self.async_step_pair_ws()
+            except IPControlError:
+                errors["base"] = "ip_control_pair_failed"
+
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_IP_CONTROL_PORT, default=self._data[CONF_IP_CONTROL_PORT]): int,
+                vol.Optional("skip_ip_control", default=False): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="pair_ip_control",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"host": self._data[CONF_HOST]},
+        )
+
+    async def async_step_pair_ws(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input.get("skip_ws"):
+                return await self.async_step_agent()
+            session = async_get_clientsession(self.hass)
+            ws = SamsungWSRemoteClient(
+                self._data[CONF_HOST],
+                port=self._data.get(CONF_WS_PORT, DEFAULT_WS_PORT),
+                session=session,
+            )
+            try:
+                token = await ws.async_pair()
+                if token:
+                    self._data[CONF_WS_TOKEN] = token
+                return await self.async_step_agent()
+            except WSRemoteError:
+                errors["base"] = "ws_pair_failed"
+
+        schema = vol.Schema({vol.Optional("skip_ws", default=False): bool})
+        return self.async_show_form(step_id="pair_ws", data_schema=schema, errors=errors)
+
+    async def _async_suggest_soundbar_host(self) -> str:
+        session = async_get_clientsession(self.hass)
+        with contextlib.suppress(Exception):
+            found = await async_discover_soundbars(ssdp_timeout=1.5, session=session)
+            if found:
+                return found[0].host
+        return ""
+
+    async def _async_probe_and_pair_soundbar(
+        self,
+        soundbar_host: str,
+        soundbar_port: int,
+        errors: dict[str, str],
+    ) -> dict[str, Any]:
+        session = async_get_clientsession(self.hass)
+        discovered = await async_probe_soundbar_host(soundbar_host, session=session)
+        sb_client = SamsungSoundbarIPControlClient(soundbar_host, port=soundbar_port)
+        try:
+            token = await sb_client.async_pair()
+        except IPControlError:
+            errors["base"] = "soundbar_unreachable"
+            return {}
+        return {
+            CONF_SOUNDBAR_HOST: soundbar_host,
+            CONF_SOUNDBAR_PORT: soundbar_port,
+            CONF_SOUNDBAR_TOKEN: token,
+            CONF_SOUNDBAR_NAME: (discovered.name if discovered else DEFAULT_SOUNDBAR_NAME),
+            CONF_SOUNDBAR_MODEL: (discovered.model_number if discovered else ""),
+        }
+
+    async def _async_resolve_agent_token(
+        self,
+        *,
+        host: str,
+        port: int,
+        pair_code: str,
+        token: str,
+        errors: dict[str, str],
+    ) -> str:
+        """Exchange a 6-digit TV Pair Mode code or validate a direct Bearer token."""
+        session = async_get_clientsession(self.hass)
+        resolved_token = token
+        if pair_code:
+            try:
+                pair_res = await async_pair_with_code(host, pair_code, port=port, session=session)
+                resolved_token = str(pair_res.get("token") or "").strip()
+            except TizenAgentPairError as exc:
+                errors["base"] = exc.reason
+                return ""
+            except TizenAgentError:
+                errors["base"] = "agent_unreachable"
+                return ""
+
+        if resolved_token:
+            agent = TizenAgentClient(host, port=port, token=resolved_token, session=session)
+            try:
+                await agent.async_get_health()
+            except TizenAgentAuthError:
+                errors["base"] = "invalid_agent_token"
+                return ""
+            except TizenAgentError:
+                errors["base"] = "agent_unreachable"
+                return ""
+        return resolved_token
+
+    async def async_step_agent(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            pair_code = (user_input.get(CONF_AGENT_PAIR_CODE) or "").strip()
+            token = (user_input.get(CONF_AGENT_TOKEN) or "").strip()
+            port = int(user_input.get(CONF_AGENT_PORT) or DEFAULT_AGENT_PORT)
+            sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
+            sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
+
+            resolved_token = await self._async_resolve_agent_token(
+                host=self._data[CONF_HOST],
+                port=port,
+                pair_code=pair_code,
+                token=token,
+                errors=errors,
+            )
+            if not errors and resolved_token:
+                self._data[CONF_AGENT_PORT] = port
+                self._data[CONF_AGENT_TOKEN] = resolved_token
+                self._data[CONF_KICKSTART_AGENT] = bool(user_input.get(CONF_KICKSTART_AGENT, True))
+
+            if not errors and sb_host:
+                sb_data = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
+                self._data.update(sb_data)
+
+            if not errors:
+                return self.async_create_entry(title=self._data[CONF_NAME], data=self._data)
+
+        suggested_sb = await self._async_suggest_soundbar_host()
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_AGENT_PORT, default=DEFAULT_AGENT_PORT): int,
+                vol.Optional(CONF_AGENT_PAIR_CODE, default=""): str,
+                vol.Optional(CONF_AGENT_TOKEN, default=""): str,
+                vol.Optional(CONF_KICKSTART_AGENT, default=True): bool,
+                vol.Optional(CONF_SOUNDBAR_HOST, default=suggested_sb): str,
+                vol.Optional(CONF_SOUNDBAR_PORT, default=DEFAULT_SOUNDBAR_PORT): int,
+            }
+        )
+        return self.async_show_form(step_id="agent", data_schema=schema, errors=errors)
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Allow updating host, agent port/token/pair code, kick-start, or linked soundbar."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            port = int(user_input.get(CONF_AGENT_PORT) or DEFAULT_AGENT_PORT)
+            pair_code = (user_input.get(CONF_AGENT_PAIR_CODE) or "").strip()
+            token = (user_input.get(CONF_AGENT_TOKEN) or "").strip()
+            kickstart = bool(user_input.get(CONF_KICKSTART_AGENT, True))
+            sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
+            sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
+
+            resolved_token = await self._async_resolve_agent_token(
+                host=host,
+                port=port,
+                pair_code=pair_code,
+                token=token,
+                errors=errors,
+            )
+
+            sb_updates: dict[str, Any] = {}
+            if not errors and sb_host:
+                sb_updates = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
+
+            if not errors:
+                new_data = dict(entry.data)
+                new_data[CONF_HOST] = host
+                new_data[CONF_AGENT_PORT] = port
+                new_data[CONF_KICKSTART_AGENT] = kickstart
+                if resolved_token:
+                    new_data[CONF_AGENT_TOKEN] = resolved_token
+                else:
+                    new_data.pop(CONF_AGENT_TOKEN, None)
+                if sb_host:
+                    new_data.update(sb_updates)
+                else:
+                    for key in (
+                        CONF_SOUNDBAR_HOST,
+                        CONF_SOUNDBAR_PORT,
+                        CONF_SOUNDBAR_NAME,
+                        CONF_SOUNDBAR_MODEL,
+                        CONF_SOUNDBAR_TOKEN,
+                    ):
+                        new_data.pop(key, None)
+                return self.async_update_reload_and_abort(entry, data_updates=new_data)
+
+        existing_sb = str(entry.data.get(CONF_SOUNDBAR_HOST, "") or "")
+        suggested_sb = existing_sb or await self._async_suggest_soundbar_host()
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
+                vol.Optional(
+                    CONF_AGENT_PORT,
+                    default=entry.data.get(CONF_AGENT_PORT, DEFAULT_AGENT_PORT),
+                ): int,
+                vol.Optional(CONF_AGENT_PAIR_CODE, default=""): str,
+                vol.Optional(
+                    CONF_AGENT_TOKEN,
+                    default=entry.data.get(CONF_AGENT_TOKEN, ""),
+                ): str,
+                vol.Optional(
+                    CONF_KICKSTART_AGENT,
+                    default=entry.data.get(CONF_KICKSTART_AGENT, True),
+                ): bool,
+                vol.Optional(
+                    CONF_SOUNDBAR_HOST,
+                    default=suggested_sb,
+                ): str,
+                vol.Optional(
+                    CONF_SOUNDBAR_PORT,
+                    default=entry.data.get(CONF_SOUNDBAR_PORT, DEFAULT_SOUNDBAR_PORT),
+                ): int,
+            }
+        )
+        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)

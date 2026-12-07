@@ -1,0 +1,22 @@
+name: Feature Request
+description: Suggest an improvement, new entity/service, or Stage 5 enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What capability or workflow would you like to add or improve?
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case & Hardware
+      description: Describe how you would use this and which Samsung TV/Soundbar model(s) it applies to.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Protocol / Implementation Notes (Optional)
+      description: Any relevant JSON-RPC methods, Tizen WebAPIs, or Home Assistant entity conventions.

@@ -1,0 +1,9 @@
+{
+  "port": 8765,
+  "error_port": 8766,
+  "token": "REPLACE_WITH_64_HEX_CHARS",
+  "allowed_ips": ["192.168.1.50", "127.0.0.1"],
+  "poll_interval_ms": 1000,
+  "rest_base_url": "http://127.0.0.1:8001",
+  "max_ws_clients": 2
+}

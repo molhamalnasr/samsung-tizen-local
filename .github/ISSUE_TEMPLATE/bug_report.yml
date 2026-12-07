@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in samsung-tizen-local or tv-agent.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please make sure to remove any tokens, MAC addresses, or personal credentials before submitting logs.
+  - type: input
+    id: tv_model
+    attributes:
+      label: Samsung TV Model & Tizen Version
+      description: Example - GQ55Q70RGTXZG (Tizen 5.0) or QN65S90C (Tizen 7.0)
+      placeholder: "Model / Tizen version"
+    validations:
+      required: true
+  - type: input
+    id: soundbar_model
+    attributes:
+      label: Linked Soundbar Model & Firmware (if applicable)
+      placeholder: "e.g., HW-Q810GD (SAT-MT8532D24WWC-1072.1) or None"
+    validations:
+      required: false
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant Version & Install Method
+      placeholder: "e.g., HAOS 2026.x / Container / Core"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component Affected
+      options:
+        - Home Assistant Integration (TV)
+        - Home Assistant Integration (Soundbar / Q-Symphony)
+        - On-TV Agent (tv-agent / :8765)
+        - Packaging / Probe Scripts
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug vs what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Set Sound Output on TV to ...
+        2. Trigger action in Home Assistant ...
+        3. Observe entity state ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Sanitized)
+      description: Home Assistant debug logs for custom_components.samsung_tizen_local or http://127.0.0.1:8766/error on TV.
+      render: text

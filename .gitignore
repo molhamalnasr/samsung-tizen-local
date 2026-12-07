@@ -1,0 +1,24 @@
+# Build & packaging outputs
+dist/
+*.wgt
+
+# Runtime secrets & generated local configs
+tv-agent/config.local.json
+*.token
+*.p12
+.env
+.env.*
+
+# Python & Node artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.venv/
+node_modules/
+.DS_Store
+
+# Local backup archives (may include config.local.json)
+backups/
+*.tar.gz

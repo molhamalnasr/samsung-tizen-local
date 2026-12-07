@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ruff format & lint check
+        run: |
+          uv run --no-project --with ruff ruff format --check --config pyproject.toml .
+          uv run --no-project --with ruff ruff check --config pyproject.toml .
+      - name: Run Home Assistant integration unit tests
+        run: |
+          uv run --no-project --with pytest --with pytest-asyncio --with aiohttp --with pyyaml \
+            pytest tests/ha_integration -v
+
+  tv-agent-test-and-wgt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run TV Agent ES5, HTTP, WS & Pair Mode tests
+        run: node tests/tv_agent/test_agent.js
+      - name: Smoke-test generic secret-free .wgt build
+        run: |
+          python3 scripts/build_wgt.py --generic --boot-attrs --out dist/samsung-tizen-local-agent.wgt
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("dist/samsung-tizen-local-agent.wgt") as zf:
+              names = set(zf.namelist())
+              assert "service/config.local.json" not in names, "Generic WGT must not contain config.local.json"
+              assert {"config.xml", "index.html", "icon.png", "icon_16b9.png", "service/agent.js"}.issubset(names)
+          print("Generic WGT smoke check passed")
+          PY
+
+  hacs-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate HACS integration layout
+        uses: hacs/action@main
+        with:
+          category: integration
+          # Remove "brands" ignore once custom integration PR is merged in home-assistant/brands
+          ignore: "brands"
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Home Assistant manifest & translations
+        uses: home-assistant/actions/hassfest@master

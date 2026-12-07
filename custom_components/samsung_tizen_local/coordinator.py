@@ -1,0 +1,912 @@
+"""Unified DataUpdateCoordinator and capability router for Samsung Tizen Local."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import timedelta
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from .adapters.ip_control import (
+    IPControlAuthError,
+    IPControlError,
+    IPControlModeLockedError,
+    IPControlTransportError,
+    IPControlUnsupportedError,
+    SamsungIPControlClient,
+    resolve_speaker_select_option,
+)
+from .adapters.rest_info import SamsungRestInfoClient
+from .adapters.soundbar_ip_control import SamsungSoundbarIPControlClient
+from .adapters.tizen_agent import TizenAgentClient, TizenAgentError
+from .adapters.upnp_volume import UpnpVolumeClient, UpnpVolumeError
+from .adapters.wol import async_send_wol
+from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteError
+from .const import (
+    DEFAULT_AGENT_APP_ID,
+    DEFAULT_HDMI_SOURCES,
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_SOUNDBAR_NAME,
+    DEFAULT_SOUNDBAR_PORT,
+    DOMAIN,
+    EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS,
+    HDMI_KEY_FALLBACK,
+    SOUNDBAR_INPUT_SOURCES,
+    SOUNDBAR_Q_SYMPHONY_SOUND_MODES,
+    SOUNDBAR_SOUND_MODES,
+)
+from .models import AppInfo, ExternalSpeaker, PowerState, SoundbarState, TVCapabilities, TVState
+from .profiles import TVProfile
+
+_LOGGER = logging.getLogger(__name__)
+
+_NUMERIC_STORE_APP_RE = re.compile(r"^\d{8,}$")
+_PKG_USER_APP_RE = re.compile(r"^[A-Za-z0-9]{10}\.")
+
+BUILTIN_USER_APP_IDS = frozenset(
+    {
+        "com.samsung.tv.cobalt-yt",
+        "com.samsung.tv.cobalt-ytkids",
+        "com.samsung.tv.cobalt-yttv",
+        "com.samsung.tv.cobalt-gpm",
+        "com.samsung.tv.coba.internet",
+        "com.samsung.tv.gallery",
+        "com.samsung.tv.iot-dashboard",
+        "com.samsung.tv.store",
+        "com.samsung.tv.UniversalBrowse",
+        "com.samsung.tv.coba.livetv",
+        "org.tizen.browser",
+    }
+)
+
+_EXCLUDED_PKG_APP_IDS = frozenset(
+    {
+        "w2VwCK465D.OTApp",
+        "qtMHjALHus.TVDeviceManager",
+        "sOCceB3uAn.emanual",
+    }
+)
+
+_BACKGROUND_SUFFIXES = (
+    "service",
+    "daemon",
+    "agent",
+    "bridge",
+    "monitor",
+    "helper",
+    "downloader",
+    "upgrader",
+    "sdbservice",
+    "cwservice",
+    "tilesservice",
+    "standaloneservice",
+    "installerservice",
+)
+
+
+def is_user_launchable_app(app: AppInfo) -> bool:
+    """Return True if an installed Tizen app belongs in HA's user source_list."""
+    if not app.app_id or not app.name or app.show is False:
+        return False
+    if app.app_id in _EXCLUDED_PKG_APP_IDS:
+        return False
+
+    suffix = app.app_id.rsplit(".", 1)[-1].lower()
+    if any(suffix.endswith(bad) for bad in _BACKGROUND_SUFFIXES):
+        return False
+
+    if app.app_id in BUILTIN_USER_APP_IDS:
+        return True
+    if _NUMERIC_STORE_APP_RE.fullmatch(app.app_id):
+        return True
+    if _PKG_USER_APP_RE.match(app.app_id):
+        return True
+    return False
+
+
+class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
+    """Coordinates push telemetry from the On-TV Agent with native local adapters."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        host: str,
+        name: str,
+        mac: str,
+        profile: TVProfile,
+        ip_control_port: int | None = None,
+        ip_control_token: str | None = None,
+        ws_port: int | None = None,
+        ws_token: str | None = None,
+        agent_port: int | None = None,
+        agent_token: str | None = None,
+        upnp_port: int | None = None,
+        kickstart_agent: bool = True,
+        agent_app_id: str = DEFAULT_AGENT_APP_ID,
+        poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
+        rest_client: SamsungRestInfoClient | None = None,
+        ip_control: SamsungIPControlClient | None = None,
+        ws_remote: SamsungWSRemoteClient | None = None,
+        upnp_volume: UpnpVolumeClient | None = None,
+        agent_client: TizenAgentClient | None = None,
+        soundbar_host: str | None = None,
+        soundbar_port: int = DEFAULT_SOUNDBAR_PORT,
+        soundbar_name: str | None = None,
+        soundbar_model: str = "",
+        soundbar_token: str | None = None,
+        soundbar_client: SamsungSoundbarIPControlClient | None = None,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_{host}",
+            update_interval=timedelta(seconds=poll_interval_seconds),
+        )
+        session = async_get_clientsession(hass)
+        self.host = host
+        self.tv_name = name
+        self.mac = mac
+        self.profile = profile
+        self.kickstart_agent = kickstart_agent
+        self.agent_app_id = agent_app_id
+        self._last_kickstart_ts = 0.0
+        self._last_external_speakers_ts = 0.0
+        self._last_selected_external_speaker: str | None = None
+
+        self.capabilities = TVCapabilities(
+            ip_control_available=bool(ip_control or ip_control_token),
+            ws_remote_available=True,
+            agent_available=bool(agent_client or agent_token),
+        )
+        self.tv_state = TVState(
+            friendly_name=name,
+            mac=mac,
+        )
+
+        self.rest_client = rest_client or SamsungRestInfoClient(
+            host, port=profile.rest_port, session=session
+        )
+        self.ip_control: SamsungIPControlClient | None = ip_control or (
+            SamsungIPControlClient(
+                host,
+                port=ip_control_port or profile.ip_control_port,
+                token=ip_control_token,
+                tls_legacy_fallback=profile.tls_legacy_fallback,
+            )
+            if ip_control_token
+            else None
+        )
+        self.ws_remote = ws_remote or SamsungWSRemoteClient(
+            host,
+            port=ws_port or profile.ws_port,
+            token=ws_token,
+            name="HomeAssistantLocal",
+            session=session,
+        )
+        self.upnp_volume = upnp_volume or UpnpVolumeClient(
+            host, port=upnp_port or profile.upnp_port, session=session
+        )
+        self.agent_client: TizenAgentClient | None = agent_client or (
+            TizenAgentClient(
+                host,
+                port=agent_port or profile.agent_port,
+                token=agent_token,
+                on_event=self._handle_agent_event,
+                on_connection_change=self._handle_agent_connection,
+                session=session,
+            )
+            if agent_token
+            else None
+        )
+
+        sb_host = (soundbar_host or "").strip() or (
+            soundbar_client.host if soundbar_client is not None else ""
+        )
+        self.soundbar_client: SamsungSoundbarIPControlClient | None = soundbar_client or (
+            SamsungSoundbarIPControlClient(
+                sb_host,
+                port=soundbar_port,
+                token=soundbar_token,
+                tls_legacy_fallback=True,
+            )
+            if sb_host
+            else None
+        )
+        self.soundbar_state: SoundbarState | None = (
+            SoundbarState(
+                host=sb_host,
+                name=soundbar_name or DEFAULT_SOUNDBAR_NAME,
+                model_number=soundbar_model,
+            )
+            if self.soundbar_client is not None
+            else None
+        )
+
+    async def async_start(self) -> None:
+        """Start background push listeners."""
+        if self.agent_client is not None:
+            await self.agent_client.async_start()
+
+    async def async_stop(self) -> None:
+        """Stop background push listeners cleanly."""
+        if self.agent_client is not None:
+            await self.agent_client.async_stop()
+
+    def _handle_agent_connection(self, connected: bool) -> None:
+        self.tv_state.daemon_connected = connected
+        self.capabilities.agent_available = connected or self.agent_client is not None
+        self.async_set_updated_data(self.tv_state)
+        if connected and self.agent_client is not None:
+            if self.ip_control is not None:
+                self.ip_control.clear_unreachable_backoff()
+            self.hass.async_create_task(self.async_refresh_apps())
+            self.hass.async_create_task(self.async_request_refresh())
+
+    def _handle_agent_event(self, payload: dict[str, Any]) -> None:
+        ev_type = payload.get("type")
+        prev_power = self.tv_state.power
+        if ev_type == "state_snapshot":
+            self._apply_power_str(payload.get("power"))
+            self._apply_apps_payload(
+                payload.get("foreground_app"),
+                payload.get("running_apps"),
+            )
+            tv_info = payload.get("tv_info")
+            if isinstance(tv_info, dict):
+                self.tv_state.model = str(tv_info.get("model") or self.tv_state.model)
+                self.tv_state.model_name = str(
+                    tv_info.get("model_name") or self.tv_state.model_name
+                )
+        elif ev_type == "power_changed":
+            self._apply_power_str(payload.get("power"))
+            if self.tv_state.power != PowerState.ON:
+                self.tv_state.foreground_app = None
+                self.tv_state.running_apps = []
+        elif ev_type == "app_changed":
+            self._apply_apps_payload(
+                payload.get("foreground_app"),
+                payload.get("running_apps"),
+            )
+        else:
+            return
+        self.async_set_updated_data(self.tv_state)
+        if prev_power != PowerState.ON and self.tv_state.power == PowerState.ON:
+            if self.ip_control is not None:
+                self.ip_control.clear_unreachable_backoff()
+            self.hass.async_create_task(self.async_request_refresh())
+
+    def _apply_power_str(self, raw_power: Any) -> None:
+        if not raw_power:
+            return
+        val = str(raw_power).lower()
+        if val == "on":
+            self.tv_state.power = PowerState.ON
+        elif val == "standby":
+            self.tv_state.power = PowerState.STANDBY
+        elif val in ("off", "unreachable"):
+            self.tv_state.power = PowerState.OFF
+
+    def _apply_apps_payload(self, fg_raw: Any, running_raw: Any) -> None:
+        self.tv_state.foreground_app = (
+            AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
+        )
+        if isinstance(running_raw, list):
+            self.tv_state.running_apps = [
+                AppInfo.from_dict(item) for item in running_raw if isinstance(item, dict)
+            ]
+
+    async def async_refresh_apps(self) -> None:
+        """Fetch installed apps list from the On-TV Agent."""
+        if self.agent_client is None or not self.agent_client.connected:
+            return
+        try:
+            apps = await self.agent_client.async_list_apps()
+            self.tv_state.installed_apps = apps
+            caps = await self.agent_client.async_call("probe_capabilities")
+            self.capabilities.agent_capabilities = caps
+            self.async_set_updated_data(self.tv_state)
+        except TizenAgentError as exc:
+            _LOGGER.debug("Could not refresh installed apps from agent: %s", exc)
+
+    async def _async_update_data(self) -> TVState:
+        """Periodic light reconciliation with :8001, IP Control, UPnP, and linked soundbar."""
+        rest_info = await self.rest_client.async_get_device_info()
+        if rest_info is None:
+            self.tv_state.power = PowerState.OFF
+            self.tv_state.foreground_app = None
+            self.tv_state.running_apps = []
+            self.tv_state.ip_control_connected = False
+            if self.agent_client is not None:
+                self.agent_client.set_tv_awake(False)
+            await self._poll_soundbar()
+            return self.tv_state
+
+        device = rest_info.get("device") if isinstance(rest_info.get("device"), dict) else {}
+        if device.get("model"):
+            self.tv_state.model = str(device["model"])
+        if device.get("modelName"):
+            self.tv_state.model_name = str(device["modelName"])
+        if device.get("wifiMac") and not self.mac:
+            self.mac = str(device["wifiMac"])
+            self.tv_state.mac = self.mac
+
+        raw_power = str(device.get("PowerState") or "on").lower()
+        self.tv_state.power = PowerState.STANDBY if raw_power == "standby" else PowerState.ON
+        if self.agent_client is not None:
+            self.agent_client.set_tv_awake(self.tv_state.power == PowerState.ON)
+
+        if self.tv_state.power != PowerState.ON:
+            self.tv_state.foreground_app = None
+            self.tv_state.running_apps = []
+            await self._poll_soundbar()
+            return self.tv_state
+
+        if self.agent_client is not None and not self.agent_client.connected:
+            self.agent_client.trigger_reconnect()
+            if self.kickstart_agent and (time.monotonic() - self._last_kickstart_ts) >= 60.0:
+                self._last_kickstart_ts = time.monotonic()
+                await self.rest_client.async_kickstart_app(self.agent_app_id)
+
+        await self._poll_ip_control_and_upnp()
+        await self._poll_soundbar()
+        return self.tv_state
+
+    def _is_external_audio_active(self) -> bool:
+        return self.tv_state.speaker_select not in (None, "Internal", "AudioOut/Optical")
+
+    def _can_delegate_volume_to_soundbar(self) -> bool:
+        return (
+            self.soundbar_client is not None
+            and self.soundbar_state is not None
+            and self.soundbar_state.connected
+            and self.soundbar_state.power == PowerState.ON
+        )
+
+    async def _poll_soundbar(self) -> None:
+        if self.soundbar_client is not None and self.soundbar_state is not None:
+            await self.soundbar_client.async_poll_state(self.soundbar_state)
+            if (
+                self.tv_state.power == PowerState.ON
+                and self._can_delegate_volume_to_soundbar()
+                and self.soundbar_state.volume is not None
+                and (self._is_external_audio_active() or self.tv_state.volume == 0)
+            ):
+                self.tv_state.volume = self.soundbar_state.volume
+                if self.soundbar_state.muted is not None:
+                    self.tv_state.muted = self.soundbar_state.muted
+
+    async def _poll_ip_control_and_upnp(self) -> None:
+        if self.ip_control is not None:
+            try:
+                states = await self.ip_control.async_get_tv_states()
+                self.tv_state.ip_control_connected = True
+                self.capabilities.ip_control_available = True
+                self.tv_state.last_error = None
+                if "volume" in states and states["volume"] is not None:
+                    self.tv_state.volume = int(states["volume"])
+                if "mute" in states and states["mute"] is not None:
+                    mute_val = states["mute"]
+                    if isinstance(mute_val, bool):
+                        self.tv_state.muted = mute_val
+                    else:
+                        self.tv_state.muted = str(mute_val).lower() in ("muteon", "true", "on", "1")
+                if states.get("inputSource"):
+                    self.tv_state.input_source = str(states["inputSource"])
+                if states.get("pictureSize"):
+                    self.tv_state.picture_size = str(states["pictureSize"])
+
+                self._ingest_setting_option(states.get("soundMode"), "sound")
+                self._ingest_setting_option(states.get("pictureMode"), "picture")
+
+                now = time.monotonic()
+                if self.capabilities.ip_control_external_speaker is not False and (
+                    self._last_external_speakers_ts == 0.0
+                    or (now - self._last_external_speakers_ts)
+                    >= EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS
+                ):
+                    self._last_external_speakers_ts = now
+                    try:
+                        ext_raw = await self.ip_control.async_get_external_speakers()
+                        self.tv_state.external_speakers = [
+                            ExternalSpeaker(
+                                device_name=dev["deviceName"],
+                                device_id=dev["deviceId"],
+                            )
+                            for dev in ext_raw
+                        ]
+                        self.capabilities.ip_control_external_speaker = True
+                    except IPControlUnsupportedError as exc:
+                        if exc.permanent:
+                            self.capabilities.ip_control_external_speaker = False
+                        _LOGGER.debug("externalSpeakerControl unavailable: %s", exc)
+                    except (IPControlModeLockedError, IPControlError) as exc:
+                        _LOGGER.debug("externalSpeakerControl skipped: %s", exc)
+
+                if "speakerSelect" in states and isinstance(states["speakerSelect"], str):
+                    raw_speaker = states["speakerSelect"]
+                    if raw_speaker == "":
+                        self._last_selected_external_speaker = None
+                        self.tv_state.speaker_select = "TV + Soundbar"
+                    else:
+                        ext_map = {
+                            sp.device_name: sp.device_id for sp in self.tv_state.external_speakers
+                        }
+                        resolved = resolve_speaker_select_option(raw_speaker, ext_map)
+                        ext_names = set(ext_map.keys())
+                        if (
+                            resolved == "External"
+                            and self._last_selected_external_speaker in ext_names
+                        ):
+                            self.tv_state.speaker_select = self._last_selected_external_speaker
+                        else:
+                            if resolved in ("Internal", "AudioOut/Optical"):
+                                self._last_selected_external_speaker = None
+                            self.tv_state.speaker_select = resolved
+
+                if self.capabilities.ip_control_direct_volume is not False:
+                    try:
+                        self.tv_state.volume = await self.ip_control.async_get_volume()
+                        self.capabilities.ip_control_direct_volume = True
+                    except IPControlUnsupportedError as exc:
+                        if exc.permanent:
+                            self.capabilities.ip_control_direct_volume = False
+                    except (IPControlModeLockedError, IPControlError):
+                        pass
+            except IPControlAuthError as exc:
+                self.tv_state.ip_control_connected = False
+                self.tv_state.last_error = f"IP Control auth error: {exc}"
+            except (IPControlTransportError, IPControlError) as exc:
+                self.tv_state.ip_control_connected = False
+                _LOGGER.debug("IP Control poll skipped/failed: %s", exc)
+
+        # UPnP volume/mute fallback when IP Control isn't giving volume
+        if (
+            self.tv_state.volume is None or self.capabilities.ip_control_direct_volume is False
+        ) and self.capabilities.upnp_volume_available is not False:
+            try:
+                self.tv_state.volume = await self.upnp_volume.async_get_volume()
+                self.tv_state.muted = await self.upnp_volume.async_get_mute()
+                self.capabilities.upnp_volume_available = True
+            except UpnpVolumeError:
+                if self.capabilities.upnp_volume_available is None:
+                    self.capabilities.upnp_volume_available = False
+
+    def get_available_sources(self) -> list[str]:
+        sources = list(DEFAULT_HDMI_SOURCES)
+        seen = set(sources)
+        user_names = sorted(
+            {app.name for app in self.tv_state.installed_apps if is_user_launchable_app(app)},
+            key=str.casefold,
+        )
+        for app_name in user_names:
+            if app_name not in seen:
+                seen.add(app_name)
+                sources.append(app_name)
+        return sources
+
+    def _ingest_setting_option(self, raw_value: Any, kind: str) -> None:
+        if not isinstance(raw_value, str) or not raw_value:
+            return
+        if kind == "sound":
+            self.tv_state.sound_mode = raw_value
+            if raw_value not in self.tv_state.sound_modes:
+                self.tv_state.sound_modes.append(raw_value)
+        elif kind == "picture":
+            self.tv_state.picture_mode = raw_value
+            if raw_value not in self.tv_state.picture_modes:
+                self.tv_state.picture_modes.append(raw_value)
+
+    def _merge_options(
+        self, defaults: tuple[str, ...], learned: list[str], current: str | None
+    ) -> list[str]:
+        merged = list(defaults)
+        seen = set(merged)
+        for item in (*learned, current):
+            if item and item not in seen:
+                seen.add(item)
+                merged.append(item)
+        return merged
+
+    def get_audio_output_options(self) -> list[str]:
+        """Return selectable audio output targets (Internal, Optical, external speakers)."""
+        options = ["Internal", "AudioOut/Optical"]
+        seen = set(options)
+        for sp in self.tv_state.external_speakers:
+            if sp.device_name not in seen:
+                seen.add(sp.device_name)
+                options.append(sp.device_name)
+        current = self.tv_state.speaker_select
+        if current and current not in seen:
+            options.append(current)
+        return options
+
+    def get_sound_mode_options(self) -> list[str]:
+        """Return selectable TV sound modes merged with observed firmware modes."""
+        return self._merge_options(
+            self.profile.default_sound_modes, self.tv_state.sound_modes, self.tv_state.sound_mode
+        )
+
+    def get_picture_mode_options(self) -> list[str]:
+        """Return selectable TV picture modes merged with observed firmware modes."""
+        return self._merge_options(
+            self.profile.default_picture_modes,
+            self.tv_state.picture_modes,
+            self.tv_state.picture_mode,
+        )
+
+    def get_soundbar_input_options(self) -> list[str]:
+        """Return selectable input sources for the linked Samsung soundbar."""
+        if self.soundbar_state is None:
+            return list(SOUNDBAR_INPUT_SOURCES.keys())
+        return self._merge_options(
+            tuple(SOUNDBAR_INPUT_SOURCES.keys()),
+            self.soundbar_state.input_sources,
+            self.soundbar_state.input_source,
+        )
+
+    def get_soundbar_sound_mode_options(self) -> list[str]:
+        """Return selectable sound modes for the linked Samsung soundbar."""
+        if self.tv_state.power == PowerState.ON and self.tv_state.speaker_select == "TV + Soundbar":
+            options = list(SOUNDBAR_Q_SYMPHONY_SOUND_MODES)
+            if (
+                self.soundbar_state is not None
+                and self.soundbar_state.sound_mode
+                and self.soundbar_state.sound_mode not in options
+            ):
+                options.append(self.soundbar_state.sound_mode)
+            return options
+        if self.soundbar_state is None:
+            return list(SOUNDBAR_SOUND_MODES.keys())
+        return self._merge_options(
+            tuple(SOUNDBAR_SOUND_MODES.keys()),
+            self.soundbar_state.sound_modes,
+            self.soundbar_state.sound_mode,
+        )
+
+    # -- Unified Command Routing ---------------------------------------------
+
+    async def async_power_on(self) -> None:
+        if self.mac:
+            await async_send_wol(self.mac)
+        if self.ip_control is not None:
+            self.ip_control.clear_unreachable_backoff()
+            try:
+                await self.ip_control.async_power_on()
+            except IPControlError:
+                pass
+        if self.agent_client is not None:
+            self.agent_client.set_tv_awake(True)
+            self.agent_client.trigger_reconnect()
+        await self.async_request_refresh()
+
+    async def async_power_off(self) -> None:
+        if self.ip_control is not None:
+            try:
+                await self.ip_control.async_power_off()
+                await self.async_request_refresh()
+                return
+            except IPControlError:
+                pass
+        await self.ws_remote.async_send_key("KEY_POWER")
+        await self.async_request_refresh()
+
+    async def async_set_volume(self, level_0_to_100: int) -> None:
+        level = max(0, min(100, int(level_0_to_100)))
+        if self._can_delegate_volume_to_soundbar() and (
+            self._is_external_audio_active() or self.tv_state.volume == 0
+        ):
+            await self.async_soundbar_set_volume(level)
+            if self.soundbar_state is not None and self.soundbar_state.volume is not None:
+                self.tv_state.volume = self.soundbar_state.volume
+                self.async_set_updated_data(self.tv_state)
+            return
+
+        mode_locked = False
+        if self.ip_control is not None and self.capabilities.ip_control_direct_volume is not False:
+            try:
+                self.tv_state.volume = await self.ip_control.async_set_volume(level)
+                self.capabilities.ip_control_direct_volume = True
+                self.async_set_updated_data(self.tv_state)
+                return
+            except IPControlUnsupportedError as exc:
+                if exc.permanent:
+                    self.capabilities.ip_control_direct_volume = False
+            except IPControlModeLockedError:
+                mode_locked = True
+            except IPControlError:
+                pass
+
+        if mode_locked:
+            if self._can_delegate_volume_to_soundbar():
+                await self.async_soundbar_set_volume(level)
+                if self.soundbar_state is not None and self.soundbar_state.volume is not None:
+                    self.tv_state.volume = self.soundbar_state.volume
+            self.async_set_updated_data(self.tv_state)
+            return
+
+        if self.capabilities.upnp_volume_available is not False:
+            try:
+                self.tv_state.volume = await self.upnp_volume.async_set_volume(level)
+                self.capabilities.upnp_volume_available = True
+                self.async_set_updated_data(self.tv_state)
+                return
+            except UpnpVolumeError:
+                pass
+
+        if (
+            self.tv_state.volume is not None
+            and not mode_locked
+            and self.capabilities.ip_control_direct_volume is False
+        ):
+            diff = level - self.tv_state.volume
+            key = "KEY_VOLUP" if diff > 0 else "KEY_VOLDOWN"
+            for _ in range(min(abs(diff), 10)):
+                await self.async_send_key(key)
+
+    async def async_volume_up(self) -> None:
+        if self.ip_control is not None:
+            try:
+                await self.ip_control.async_volume_up()
+                return
+            except IPControlError:
+                pass
+        await self.ws_remote.async_send_key("KEY_VOLUP")
+
+    async def async_volume_down(self) -> None:
+        if self.ip_control is not None:
+            try:
+                await self.ip_control.async_volume_down()
+                return
+            except IPControlError:
+                pass
+        await self.ws_remote.async_send_key("KEY_VOLDOWN")
+
+    async def async_set_mute(self, mute: bool) -> None:
+        if self._can_delegate_volume_to_soundbar() and self._is_external_audio_active():
+            await self.async_soundbar_set_mute(mute)
+            if self.soundbar_state is not None and self.soundbar_state.muted is not None:
+                self.tv_state.muted = self.soundbar_state.muted
+                self.async_set_updated_data(self.tv_state)
+            return
+
+        if self.ip_control is not None:
+            try:
+                self.tv_state.muted = await self.ip_control.async_set_mute(mute)
+                self.async_set_updated_data(self.tv_state)
+                return
+            except IPControlError:
+                pass
+        if self.capabilities.upnp_volume_available is not False:
+            try:
+                self.tv_state.muted = await self.upnp_volume.async_set_mute(mute)
+                self.async_set_updated_data(self.tv_state)
+                return
+            except UpnpVolumeError:
+                pass
+        await self.ws_remote.async_send_key("KEY_MUTE")
+
+    async def async_select_source(self, source: str) -> None:
+        # 1. Check installed apps by name or exact app_id
+        for app in self.tv_state.installed_apps:
+            if source in (app.name, app.app_id):
+                await self.async_launch_app(app.app_id)
+                return
+
+        # 2. Try HDMI / TV input switching
+        normalized = source.upper().replace(" ", "")
+        if normalized in HDMI_KEY_FALLBACK:
+            if (
+                self.ip_control is not None
+                and self.capabilities.ip_control_input_source is not False
+            ):
+                try:
+                    await self.ip_control.async_set_input_source(normalized)
+                    self.tv_state.input_source = normalized
+                    self.capabilities.ip_control_input_source = True
+                    self.async_set_updated_data(self.tv_state)
+                    return
+                except IPControlUnsupportedError as exc:
+                    if exc.permanent:
+                        self.capabilities.ip_control_input_source = False
+                except IPControlError:
+                    pass
+            await self.ws_remote.async_send_key(HDMI_KEY_FALLBACK[normalized])
+            return
+
+        # 3. Assume explicit app_id
+        await self.async_launch_app(source)
+
+    async def async_launch_app(self, app_id: str) -> None:
+        if self.agent_client is not None and self.agent_client.connected:
+            try:
+                await self.agent_client.async_launch_app(app_id)
+                return
+            except TizenAgentError:
+                pass
+        try:
+            await self.ws_remote.async_launch_app(app_id)
+        except WSRemoteError:
+            await self.rest_client.async_kickstart_app(app_id)
+
+    async def async_kill_app(self, app_id: str) -> int:
+        if self.agent_client is not None and self.agent_client.connected:
+            return await self.agent_client.async_kill_app(app_id)
+        raise TizenAgentError("kill_app requires connected On-TV Agent")
+
+    async def async_send_key(self, key: str) -> None:
+        try:
+            await self.ws_remote.async_send_key(key)
+        except WSRemoteError:
+            if self.ip_control is not None:
+                await self.ip_control.async_send_key(key)
+            else:
+                raise
+
+    async def async_set_audio_output(self, option: str) -> None:
+        """Switch TV audio output between Internal, Optical, or an external speaker."""
+        if self.ip_control is None:
+            return
+        if option == "TV + Soundbar":
+            _LOGGER.debug(
+                "Q-Symphony (%s) is readback-only over IP Control :1515; ignoring write",
+                option,
+            )
+            self.async_set_updated_data(self.tv_state)
+            return
+        matched_ext = next(
+            (
+                sp
+                for sp in self.tv_state.external_speakers
+                if option in (sp.device_name, sp.device_id)
+            ),
+            None,
+        )
+        if matched_ext is None and option == "External" and self.tv_state.external_speakers:
+            matched_ext = next(
+                (
+                    sp
+                    for sp in self.tv_state.external_speakers
+                    if "hdmi" in sp.device_name.lower() or "arc" in sp.device_name.lower()
+                ),
+                self.tv_state.external_speakers[0],
+            )
+        try:
+            if matched_ext is not None:
+                await self.ip_control.async_set_external_speaker(
+                    matched_ext.device_name, matched_ext.device_id
+                )
+                self._last_selected_external_speaker = matched_ext.device_name
+                self.tv_state.speaker_select = matched_ext.device_name
+            else:
+                await self.ip_control.async_set_speaker_select(option)
+                self._last_selected_external_speaker = None
+                self.tv_state.speaker_select = option
+            self.capabilities.ip_control_speaker_select = True
+            self.async_set_updated_data(self.tv_state)
+            self.hass.async_create_task(self.async_request_refresh())
+        except IPControlUnsupportedError as exc:
+            if exc.permanent:
+                self.capabilities.ip_control_speaker_select = False
+            _LOGGER.debug("Audio output selection %r unsupported: %s", option, exc)
+            self.async_set_updated_data(self.tv_state)
+        except (IPControlModeLockedError, IPControlError) as exc:
+            _LOGGER.debug("Audio output selection %r rejected: %s", option, exc)
+            self.async_set_updated_data(self.tv_state)
+
+    async def _async_apply_ip_mode(
+        self,
+        *,
+        kind: str,
+        cap_attr: str,
+        value: str,
+        setter: Any,
+    ) -> None:
+        if self.ip_control is None:
+            return
+        try:
+            updated = await setter(value)
+            self._ingest_setting_option(updated, kind)
+            setattr(self.capabilities, cap_attr, True)
+            self.async_set_updated_data(self.tv_state)
+        except IPControlUnsupportedError as exc:
+            if exc.permanent:
+                setattr(self.capabilities, cap_attr, False)
+            _LOGGER.debug("%s setting %r unsupported: %s", kind, value, exc)
+            self.async_set_updated_data(self.tv_state)
+        except (IPControlModeLockedError, IPControlError) as exc:
+            _LOGGER.debug("%s setting %r rejected: %s", kind, value, exc)
+            self.async_set_updated_data(self.tv_state)
+
+    async def async_set_sound_mode(self, mode: str) -> None:
+        """Set TV sound mode via IP Control soundModeControl."""
+        if self.ip_control is None:
+            return
+        await self._async_apply_ip_mode(
+            kind="sound",
+            cap_attr="ip_control_sound_mode",
+            value=mode,
+            setter=self.ip_control.async_set_sound_mode,
+        )
+
+    async def async_set_picture_mode(self, mode: str) -> None:
+        """Set TV picture mode via IP Control pictureModeControl."""
+        if self.ip_control is None:
+            return
+        await self._async_apply_ip_mode(
+            kind="picture",
+            cap_attr="ip_control_picture_mode",
+            value=mode,
+            setter=self.ip_control.async_set_picture_mode,
+        )
+
+    # -- Linked Soundbar Commands (:1516) ------------------------------------
+
+    async def _async_run_soundbar_cmd(self, coro_fn: Any) -> None:
+        if self.soundbar_client is None or self.soundbar_state is None:
+            return
+        try:
+            await coro_fn()
+            self.soundbar_state.connected = True
+            self.soundbar_state.last_error = None
+        except IPControlError as exc:
+            _LOGGER.debug("Soundbar command failed: %s", exc)
+            self.soundbar_state.last_error = str(exc)
+        self.async_set_updated_data(self.tv_state)
+
+    async def async_soundbar_power_on(self) -> None:
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            await self.soundbar_client.async_power_on()
+            self.soundbar_state.power = PowerState.ON
+
+        await self._async_run_soundbar_cmd(_op)
+
+    async def async_soundbar_power_off(self) -> None:
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            await self.soundbar_client.async_power_off()
+            self.soundbar_state.power = PowerState.STANDBY
+
+        await self._async_run_soundbar_cmd(_op)
+
+    async def async_soundbar_set_volume(self, level_0_to_100: int) -> None:
+        level = max(0, min(100, int(level_0_to_100)))
+
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            self.soundbar_state.volume = await self.soundbar_client.async_set_volume(level)
+
+        await self._async_run_soundbar_cmd(_op)
+
+    async def async_soundbar_set_mute(self, mute: bool) -> None:
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            self.soundbar_state.muted = await self.soundbar_client.async_set_mute(mute)
+
+        await self._async_run_soundbar_cmd(_op)
+
+    async def async_soundbar_select_source(self, source: str) -> None:
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            updated = await self.soundbar_client.async_set_input_source(source)
+            self.soundbar_state.input_source = updated
+            if updated not in self.soundbar_state.input_sources:
+                self.soundbar_state.input_sources.append(updated)
+
+        await self._async_run_soundbar_cmd(_op)
+
+    async def async_soundbar_set_sound_mode(self, mode: str) -> None:
+        async def _op() -> None:
+            assert self.soundbar_client is not None and self.soundbar_state is not None
+            updated = await self.soundbar_client.async_set_sound_mode(mode)
+            self.soundbar_state.sound_mode = updated
+            if updated not in self.soundbar_state.sound_modes:
+                self.soundbar_state.sound_modes.append(updated)
+
+        await self._async_run_soundbar_cmd(_op)

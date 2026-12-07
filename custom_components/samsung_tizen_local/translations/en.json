@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Samsung Tizen TV",
+        "description": "Enter the local IP address of your Samsung TV. Make sure the TV is powered on.",
+        "data": {
+          "host": "TV IP Address",
+          "name": "Friendly Name (optional, auto-detected)",
+          "mac": "MAC Address for Wake-on-LAN (optional, auto-detected)"
+        }
+      },
+      "pair_ip_control": {
+        "title": "Pair Consumer IP Control",
+        "description": "Accept the on-screen Allow prompt on {host} to enable local power, volume, and HDMI control.",
+        "data": {
+          "ip_control_port": "IP Control Port (1515 for 2019, 1516 for 2020+)",
+          "skip_ip_control": "Skip IP Control pairing"
+        }
+      },
+      "pair_ws": {
+        "title": "Pair WebSocket Remote (:8002)",
+        "description": "Accept the on-screen Allow prompt on the TV for remote keys and fallback app launches.",
+        "data": {
+          "skip_ws": "Skip WebSocket pairing"
+        }
+      },
+      "agent": {
+        "title": "On-TV Tizen Agent (:8765)",
+        "description": "Open Samsung Tizen Local Agent on your TV and press OK to start 60s Pair Mode, then enter the 6-digit code below (or paste an existing Bearer token).",
+        "data": {
+          "agent_port": "Agent Port",
+          "agent_pair_code": "6-Digit TV Pairing Code (recommended)",
+          "agent_token": "Agent Bearer Token (optional fallback)",
+          "kickstart_agent": "Auto-launch agent via :8001 if disconnected while TV is ON",
+          "soundbar_host": "Linked Samsung Soundbar IP (optional, :1516)",
+          "soundbar_port": "Soundbar IP Control Port"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Samsung Tizen Local",
+        "description": "Update the TV IP, pair or rotate the On-TV Agent token with a 6-digit code, or link a local Samsung Soundbar (:1516).",
+        "data": {
+          "host": "TV IP Address",
+          "agent_port": "Agent Port",
+          "agent_pair_code": "6-Digit TV Pairing Code (optional)",
+          "agent_token": "Agent Bearer Token (optional)",
+          "kickstart_agent": "Auto-launch agent via :8001 if disconnected while TV is ON",
+          "soundbar_host": "Linked Samsung Soundbar IP (optional, :1516)",
+          "soundbar_port": "Soundbar IP Control Port"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the TV on port 8001.",
+      "ip_control_pair_failed": "IP Control pairing failed or was denied on the TV.",
+      "ws_pair_failed": "WebSocket pairing on port 8002 failed.",
+      "invalid_pairing_code": "The 6-digit pairing code was invalid or rejected by the TV.",
+      "pairing_not_active": "TV Pair Mode is not active or has expired. Press OK in the TV Agent app to start 60s Pair Mode.",
+      "invalid_agent_token": "The On-TV Agent rejected the Bearer token (401).",
+      "agent_unreachable": "Could not reach the On-TV Agent on port 8765.",
+      "soundbar_unreachable": "Could not pair with the Samsung Soundbar on port 1516. Ensure IP Control is enabled in SmartThings."
+    },
+    "abort": {
+      "already_configured": "This Samsung TV is already configured."
+    }
+  }
+}

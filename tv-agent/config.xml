@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="https://local.homeassistant.samsung.agent" version="0.2.0" viewmodes="maximized">
+    <access origin="*" subdomains="true"></access>
+    <tizen:allow-navigation href="*"></tizen:allow-navigation>
+    <tizen:application id="stlAgent01.SamsungTizenLocalAgent" package="stlAgent01" required_version="5.0"></tizen:application>
+    <author href="https://github.com/molhamalnasr/samsung-tizen-local">Samsung Tizen Local</author>
+    <content src="index.html"></content>
+    <description>Local Home Assistant telemetry and app lifecycle agent for Samsung Tizen TVs</description>
+    <feature name="http://tizen.org/feature/screen.size.all"></feature>
+    <feature name="http://tizen.org/feature/web.service"></feature>
+    <icon src="icon_16b9.png" width="1920" height="1080"></icon>
+    <icon src="icon.png" width="512" height="512"></icon>
+    <tizen:metadata key="http://samsung.com/tv/metadata/prelaunch.support" value="false"></tizen:metadata>
+    <tizen:metadata key="http://samsung.com/tv/metadata/no_use_process_pool" value="true"></tizen:metadata>
+    <name>Samsung Tizen Local Agent</name>
+    <tizen:privilege name="http://tizen.org/privilege/internet"></tizen:privilege>
+    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"></tizen:privilege>
+    <tizen:privilege name="http://tizen.org/privilege/application.launch"></tizen:privilege>
+    <tizen:privilege name="http://tizen.org/privilege/application.info"></tizen:privilege>
+    <tizen:privilege name="http://tizen.org/privilege/appmanager.kill"></tizen:privilege>
+    <tizen:privilege name="http://tizen.org/privilege/power"></tizen:privilege>
+    <tizen:privilege name="http://tizen.org/privilege/tv.audio"></tizen:privilege>
+    <tizen:profile name="tv-samsung"></tizen:profile>
+    <tizen:service id="stlAgent01.AgentService">
+        <tizen:content src="service/entry.js"></tizen:content>
+        <tizen:name>AgentService</tizen:name>
+        <tizen:description>Samsung Tizen Local Agent</tizen:description>
+        <tizen:category name="http://tizen.org/category/service"></tizen:category>
+    </tizen:service>
+    <tizen:setting screen-orientation="landscape" context-menu="enable" background-support="enable" encryption="disable" install-location="auto" hwkey-event="enable"></tizen:setting>
+</widget>

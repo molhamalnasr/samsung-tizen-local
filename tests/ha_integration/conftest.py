@@ -1,0 +1,240 @@
+"""Pytest configuration and lightweight Home Assistant stubs for local testing."""
+
+from __future__ import annotations
+
+import sys
+import types
+from enum import IntFlag, StrEnum
+from pathlib import Path
+from typing import Any
+
+HA_ROOT = Path(__file__).resolve().parents[2]
+if str(HA_ROOT) not in sys.path:
+    sys.path.insert(0, str(HA_ROOT))
+
+
+def _install_homeassistant_stubs() -> None:
+    if "homeassistant" in sys.modules:
+        return
+
+    ha = types.ModuleType("homeassistant")
+    sys.modules["homeassistant"] = ha
+
+    # const
+    const_mod = types.ModuleType("homeassistant.const")
+    const_mod.CONF_HOST = "host"
+    const_mod.CONF_NAME = "name"
+
+    class EntityCategory(StrEnum):
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
+
+    const_mod.EntityCategory = EntityCategory
+    sys.modules["homeassistant.const"] = const_mod
+
+    # core
+    core_mod = types.ModuleType("homeassistant.core")
+
+    class HomeAssistant:
+        def __init__(self) -> None:
+            self.data: dict[str, Any] = {}
+            self.services = types.SimpleNamespace(
+                _registered={},
+                has_service=lambda d, s: (d, s) in self.services._registered,
+                async_register=lambda d, s, h, schema=None: self.services._registered.__setitem__(
+                    (d, s), h
+                ),
+            )
+
+        def async_create_task(self, coro: Any) -> Any:
+            import asyncio
+
+            return asyncio.create_task(coro)
+
+    class ServiceCall:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self.data = data
+
+    core_mod.HomeAssistant = HomeAssistant
+    core_mod.ServiceCall = ServiceCall
+    sys.modules["homeassistant.core"] = core_mod
+
+    # config_entries
+    ce_mod = types.ModuleType("homeassistant.config_entries")
+
+    class ConfigEntry:
+        def __init__(
+            self,
+            *,
+            entry_id: str = "test_entry",
+            data: dict[str, Any] | None = None,
+            options: dict[str, Any] | None = None,
+        ) -> None:
+            self.entry_id = entry_id
+            self.data = data or {}
+            self.options = options or {}
+
+        def async_on_unload(self, func: Any) -> None:
+            pass
+
+        def add_update_listener(self, func: Any) -> Any:
+            return func
+
+    class ConfigFlow:
+        def __init_subclass__(cls, **kwargs: Any) -> None:
+            pass
+
+    ce_mod.ConfigEntry = ConfigEntry
+    ce_mod.ConfigFlow = ConfigFlow
+    sys.modules["homeassistant.config_entries"] = ce_mod
+
+    # data_entry_flow
+    def_mod = types.ModuleType("homeassistant.data_entry_flow")
+    def_mod.FlowResult = dict
+    sys.modules["homeassistant.data_entry_flow"] = def_mod
+
+    # helpers
+    helpers_mod = types.ModuleType("homeassistant.helpers")
+    sys.modules["homeassistant.helpers"] = helpers_mod
+
+    aiohttp_mod = types.ModuleType("homeassistant.helpers.aiohttp_client")
+    aiohttp_mod.async_get_clientsession = lambda hass: None
+    sys.modules["homeassistant.helpers.aiohttp_client"] = aiohttp_mod
+
+    cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
+    cv_mod.string = str
+    sys.modules["homeassistant.helpers.config_validation"] = cv_mod
+
+    dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
+
+    class DeviceInfo(dict):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+
+    dr_mod.DeviceInfo = DeviceInfo
+    sys.modules["homeassistant.helpers.device_registry"] = dr_mod
+
+    ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
+    ep_mod.AddEntitiesCallback = Any
+    sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
+
+    uc_mod = types.ModuleType("homeassistant.helpers.update_coordinator")
+
+    class DataUpdateCoordinator:
+        def __init__(
+            self, hass: Any, logger: Any, *, name: str, update_interval: Any = None
+        ) -> None:
+            self.hass = hass
+            self.logger = logger
+            self.name = name
+            self.update_interval = update_interval
+            self.data: Any = None
+
+        @classmethod
+        def __class_getitem__(cls, item: Any) -> type[DataUpdateCoordinator]:
+            return cls
+
+        def async_set_updated_data(self, data: Any) -> None:
+            self.data = data
+
+        async def async_request_refresh(self) -> None:
+            self.data = await self._async_update_data()
+
+        async def async_config_entry_first_refresh(self) -> None:
+            await self.async_request_refresh()
+
+    class CoordinatorEntity:
+        def __init__(self, coordinator: Any) -> None:
+            self.coordinator = coordinator
+
+        @classmethod
+        def __class_getitem__(cls, item: Any) -> type[CoordinatorEntity]:
+            return cls
+
+    uc_mod.DataUpdateCoordinator = DataUpdateCoordinator
+    uc_mod.CoordinatorEntity = CoordinatorEntity
+    sys.modules["homeassistant.helpers.update_coordinator"] = uc_mod
+
+    # components
+    comp_mod = types.ModuleType("homeassistant.components")
+    sys.modules["homeassistant.components"] = comp_mod
+
+    mp_mod = types.ModuleType("homeassistant.components.media_player")
+
+    class MediaPlayerDeviceClass(StrEnum):
+        TV = "tv"
+        SPEAKER = "speaker"
+
+    class MediaPlayerState(StrEnum):
+        ON = "on"
+        OFF = "off"
+
+    class MediaPlayerEntityFeature(IntFlag):
+        PAUSE = 1
+        PLAY = 2
+        STOP = 4
+        NEXT_TRACK = 8
+        PREVIOUS_TRACK = 16
+        VOLUME_SET = 32
+        VOLUME_STEP = 64
+        VOLUME_MUTE = 128
+        TURN_ON = 256
+        TURN_OFF = 512
+        SELECT_SOURCE = 1024
+        SELECT_SOUND_MODE = 2048
+
+    class MediaPlayerEntity:
+        pass
+
+    mp_mod.MediaPlayerDeviceClass = MediaPlayerDeviceClass
+    mp_mod.MediaPlayerState = MediaPlayerState
+    mp_mod.MediaPlayerEntityFeature = MediaPlayerEntityFeature
+    mp_mod.MediaPlayerEntity = MediaPlayerEntity
+    sys.modules["homeassistant.components.media_player"] = mp_mod
+
+    rem_mod = types.ModuleType("homeassistant.components.remote")
+
+    class RemoteEntity:
+        pass
+
+    rem_mod.RemoteEntity = RemoteEntity
+    sys.modules["homeassistant.components.remote"] = rem_mod
+
+    bs_mod = types.ModuleType("homeassistant.components.binary_sensor")
+
+    class BinarySensorDeviceClass(StrEnum):
+        CONNECTIVITY = "connectivity"
+
+    class BinarySensorEntity:
+        pass
+
+    bs_mod.BinarySensorDeviceClass = BinarySensorDeviceClass
+    bs_mod.BinarySensorEntity = BinarySensorEntity
+    sys.modules["homeassistant.components.binary_sensor"] = bs_mod
+
+    sens_mod = types.ModuleType("homeassistant.components.sensor")
+
+    class SensorEntity:
+        pass
+
+    sens_mod.SensorEntity = SensorEntity
+    sys.modules["homeassistant.components.sensor"] = sens_mod
+
+    sel_mod = types.ModuleType("homeassistant.components.select")
+
+    class SelectEntity:
+        pass
+
+    sel_mod.SelectEntity = SelectEntity
+    sys.modules["homeassistant.components.select"] = sel_mod
+
+    # voluptuous stub if missing
+    if "voluptuous" not in sys.modules:
+        vol_mod = types.ModuleType("voluptuous")
+        vol_mod.Schema = lambda x: x
+        vol_mod.Required = lambda k, default=None: k
+        vol_mod.Optional = lambda k, default=None: k
+        sys.modules["voluptuous"] = vol_mod
+
+
+_install_homeassistant_stubs()

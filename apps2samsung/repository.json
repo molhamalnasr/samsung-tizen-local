@@ -1,0 +1,19 @@
+{
+  "name": "Samsung Tizen Local Repository",
+  "providers": [
+    {
+      "id": "samsung-tizen-local-agent",
+      "displayName": "Samsung Tizen Local Agent",
+      "description": "Authenticated on-TV background service enabling instant foreground app telemetry, launch/kill RPC, and 60s Pair Mode for Home Assistant.",
+      "category": "home",
+      "packageId": "stlAgent01",
+      "appId": "stlAgent01.SamsungTizenLocalAgent",
+      "version": "0.2.0",
+      "minTizenVersion": "5.0",
+      "url": "https://github.com/molhamalnasr/samsung-tizen-local/releases/latest/download/samsung-tizen-local-agent.wgt",
+      "icon": "https://raw.githubusercontent.com/molhamalnasr/samsung-tizen-local/main/tv-agent/icon.png",
+      "banner": "https://raw.githubusercontent.com/molhamalnasr/samsung-tizen-local/main/tv-agent/icon_16b9.png",
+      "homepage": "https://github.com/molhamalnasr/samsung-tizen-local"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+kill_app:
+  name: Kill Tizen app
+  description: Force-close a running Tizen application via the On-TV Agent.
+  fields:
+    app_id:
+      name: App ID
+      description: Tizen application ID to terminate (for example xvvl3S1TT1.TizenTubeStandalone).
+      required: true
+      example: "xvvl3S1TT1.TizenTubeStandalone"
+      selector:
+        text:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if multiple Samsung Tizen Local integrations are configured.
+      required: false
+      example: "192.168.1.100"
+      selector:
+        text:

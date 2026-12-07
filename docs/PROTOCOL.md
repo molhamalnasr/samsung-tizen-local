@@ -1,0 +1,137 @@
+# Wire Protocol & Adapter Contract (`v1`)
+
+## 1. On-TV Agent (`tv-agent`, Port `8765`)
+
+### 1.1 Transport & Authentication
+- **Listener:** Plain HTTP/1.1 + RFC6455 WebSocket on `0.0.0.0:8765` (LAN only).
+- **Error Diagnostics Server:** Loopback-only HTTP on `127.0.0.1:8766` (`GET /error`, `GET /error?clear=1`).
+- **Dual-Gate Auth:**
+  1. **Source IP Allowlist:** Normalized IPv4 (stripping `::ffff:` prefix) must be present in `config.allowed_ips` (default `["127.0.0.1"]` in generic unpaired builds until Pair Mode locks to Home Assistant's IP). Non-matching sockets are destroyed immediately before HTTP parsing (except `POST /pair` while 60s Pair Mode is active).
+  2. **Bearer Token:** Every HTTP request and WebSocket `Upgrade` must include header:
+     ```http
+     Authorization: Bearer <64-hex-char-token>
+     ```
+     Verified with constant-time byte comparison. Missing/invalid tokens return `401 Unauthorized`.
+- **Loopback-Only UI & Pairing Control Routes (`127.0.0.1` / `::1`):**
+  - `GET /local-status`: Returns runtime status, `paired` boolean, active `pairing` window state/countdown, and masked `token_preview` (`"ab12cd..."`).
+  - `POST /local-pair/start`: Starts a 60-second pairing window with a random 6-digit code (`{"ok": true, "code": "482917", "expires_in_s": 60}`).
+  - `POST /local-pair/cancel`: Cancels the active pairing window (`{"ok": true}`).
+- **LAN Pairing Handshake (`POST /pair`):**
+  - Active **only** during the 60-second window (max 5 failed guesses before auto-cancel). Accepts `{"code": "482917"}`, binds `config.allowed_ips` to `[<client_ip>, "127.0.0.1"]`, rotates `config.token` to a fresh 64-hex-char secret, persists to `/opt/usr/home/owner/apps_rw/<pkg>/data/config.json` (`source: "tv_ui"`, `paired: true`), and returns `200 {"ok": true, "token": "<64-hex>", "allowed_ip": "<client_ip>", "port": 8765}`.
+
+### 1.2 HTTP Endpoints
+- `GET /health` → `200 OK`
+  ```json
+  {
+    "ok": true,
+    "v": 1,
+    "node": "v4.4.3",
+    "uptime_s": 42,
+    "ws_clients": 1,
+    "capabilities": {
+      "tizen_version": "5.0",
+      "model": "19_MUSEM_QTV",
+      "has_application": true,
+      "has_systeminfo": true,
+      "has_power": true,
+      "has_tvaudiocontrol": false,
+      "has_tvwindow": false,
+      "has_webapis": false
+    }
+  }
+  ```
+- `GET /state` → `200 OK`
+  ```json
+  {
+    "ok": true,
+    "v": 1,
+    "power": "on",
+    "foreground_app": {
+      "id": "xvvl3S1TT1.TizenTubeStandalone",
+      "package_id": "xvvl3S1TT1",
+      "name": "TizenTube"
+    },
+    "running_apps": [
+      {
+        "id": "xvvl3S1TT1.TizenTubeStandalone",
+        "package_id": "xvvl3S1TT1",
+        "name": "TizenTube",
+        "visible": true
+      }
+    ],
+    "tv_info": {
+      "name": "[TV] Living room TV",
+      "model": "19_MUSEM_QTV",
+      "model_name": "GQ55Q70RGTXZG",
+      "power_state": "on"
+    },
+    "ts": 1796330000000
+  }
+  ```
+
+### 1.3 WebSocket `/ws` (`v: 1`)
+Upon successful upgrade, the TV immediately sends a `state_snapshot` message.
+
+#### TV → HA Push Events
+- `state_snapshot`: Full state payload (`power`, `foreground_app`, `running_apps`, `tv_info`, `ts`).
+- `app_changed`: Emitted whenever `foreground_app` or `running_apps` changes (`foreground_app`, `previous_app`, `running_apps`, `ts`).
+- `power_changed`: Emitted whenever `power` changes (`power`, `previous_power`, `ts`).
+- `pong`: Heartbeat response (`{"v": 1, "type": "pong", "ts": ...}`).
+- `rpc_result`: Response correlated by `id` (`{"v": 1, "type": "rpc_result", "id": "...", "ok": true, "result": {...}}` or `"ok": false, "error": "..."}`).
+
+#### HA → TV RPC Commands
+```json
+{ "id": "req-1", "cmd": "list_apps", "params": {} }
+```
+Supported `cmd` values:
+- `get_state` → returns current snapshot.
+- `list_apps` → returns installed apps (`id`, `package_id`, `name`, `show`).
+- `launch_app` (`params: {"app_id": "..."}`) → launches via `tizen.application.launchAppControl` (fallback `launch`).
+- `kill_app` (`params: {"app_id": "..."}`) → kills matching running contexts via `tizen.application.kill(contextId)`.
+- `probe_capabilities` → returns runtime API/Tizen/Node capabilities.
+- `ping` → emits `pong` (or `rpc_result` when `id` is supplied).
+
+---
+
+## 2. Samsung Consumer IP Control JSON-RPC 2.0 (`:1515` / `:1516`)
+
+- **Endpoint:** `POST https://<tv_ip>:<port>/` (`1515` for 2019 & earlier, `1516` for 2020+).
+- **TLS:** Self-signed server cert (`CERT_NONE`), TLSv1.2 with weak DH group on Tizen 5.0 (`DEFAULT:@SECLEVEL=0` fallback required on OpenSSL 3).
+- **Required Headers:** `Accept: application/json` and `Content-Type: application/json` (omitting `Accept` causes HTTP `400 Bad Request`).
+- **Methods Used:**
+  - `createAccessToken` (no `params`) → returns `{"AccessToken": "..."}` after user accepts on-screen prompt.
+  - `powerControl` (`{}` or `{"power": "powerOn" | "powerOff" | "reboot"}`).
+  - `getTVStates` (`{}`) → returns `speakerSelect`, `volume`, `mute`, `pictureMode`, `soundMode`, `inputSource`.
+  - `directVolumeControl` (`{}` or `{"volume": 0..100}`).
+  - `volumeUpDnControl` (`{"control": "volumeUp" | "volumeDn"}`).
+  - `muteControl` (`{}` or `{"mute": "muteOn" | "muteOff"}`).
+  - `inputSourceControl` (`{"inputSource": "HDMI1" | "HDMI2" | "HDMI3" | "HDMI4" | "TV"}`).
+  - `remoteKeyControl` (`{"remoteKey": "KEY_..."}`).
+  - `speakerSelectControl` (`{}` / `{"speakerSelect": "Internal" | "External" | "AudioOut/Optical"}`).
+  - `externalSpeakerControl` (`{}` → `[{"deviceName": "...", "deviceId": "..."}]`, setter `{"deviceName": "...", "deviceId": "..."}`).
+  - `soundModeControl` (`{}` / `{"soundMode": "..."}`).
+  - `pictureModeControl` (`{}` / `{"pictureMode": "..."}`).
+  - `getVideoStates` (`{}`), `getDeviceInformation` (`{}` — `-32601` on 2019 `GQ55Q70RGTXZG`).
+- **Error Code Mapping:**
+  - `-32010`, `-32700` (when `AccessToken` was sent): `IPControlAuthError` (re-pair required).
+  - `-32001`: `IPControlUnsupportedError(permanent=True)` (model does not support method).
+  - `-32601`: `IPControlUnsupportedError(permanent=False)` (method absent or inactive in current mode).
+  - `-32002`, `-32003`: `IPControlModeLockedError` (state/mode-locked retryable failure).
+
+---
+
+## 3. Samsung Q-Series Soundbar IP Control JSON-RPC 2.0 (`:1516`, Verified on `HW-Q810GD`)
+
+- **Prerequisite:** Enable **IP Control** inside the SmartThings mobile app under the soundbar settings (otherwise `:1516` remains closed).
+- **Endpoint:** `POST https://<soundbar_ip>:1516/` with `Accept: application/json` and `Content-Type: application/json`, TLSv1.2 (`ECDHE-RSA-AES256-GCM-SHA384`).
+- **Methods Verified on `HW-Q810GD` (`24_MT8532_AISPK`, `SAT-MT8532D24WWC-1072.1`):**
+  - `createAccessToken` (no params) → returns `{"AccessToken": "..."}` immediately (auto-granted; client re-pairs automatically on `-32010`/`-32700`).
+  - `powerControl` (`{}` / `{"power": "powerOn" | "powerOff"}`) → returns `{"power": "powerOn"}`.
+  - `volumeControl` (`{}` / `{"volume": 0..100}`) & `getVolume` → returns `{"volume": "18"}`.
+  - `muteControl` (`{}` / `{"mute": true | false}`) & `getMute` → returns `{"mute": false}` (boolean).
+  - `inputSelectControl` (`{}` / `{"inputSource": "ARC" | "E_ARC" | "HDMI_IN1" | "D_IN" | "BT"}`) → returns `{"inputSource": "ARC"}` on GET and `{"success": true|false}` on SET.
+  - `soundModeControl` (`{}` / `{"soundMode": "STANDARD" | "SURROUND" | "GAME" | "ADAPTIVE"}`) → returns `{"soundMode": "ADAPTIVE"}`.
+  - `getCodec` (`{}`) → returns `{"codec": "PCM"}`.
+  - `remoteKeyControl` (`{"remoteKey": "..."}`).
+- **Firmware Limitations Observed (`-32601 Method not found`):**
+  - Subwoofer/woofer level, bass/treble/equalizer, per-channel levels, Night Mode, AVA, Bass Boost, and SpaceFit Sound are **not** exposed on local `:1516` JSON-RPC in firmware `SAT-MT8532D24WWC-1072.1` (they remain SmartThings/OCF-only over `:10001` mutual TLS or SmartThings cloud).

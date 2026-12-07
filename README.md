@@ -1,0 +1,180 @@
+<p align="center">
+  <img src="./custom_components/samsung_tizen_local/brand/logo@2x.png" alt="Samsung Tizen Local" width="260">
+</p>
+
+# Samsung Tizen Local
+
+[![Status: Beta](https://img.shields.io/badge/Status-Beta-blue)](#tested-devices--compatibility)
+[![HACS: Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+100% local, cloud-free control and sub-second state telemetry for **Samsung Tizen TVs** and **Q-Series Soundbars** in Home Assistant. Pairs Samsung's native local protocols (`:1515`/`:1516` IP Control, `:8002` Remote WS, Wake-on-LAN) with an authenticated on-TV service agent so you get exact volume, HDMI inputs, TV/soundbar settings, and instant running-app tracking without SmartThings Cloud or open debug bridges.
+
+---
+
+## Features
+
+- **100% Local & Cloud-Free:** Zero dependency on SmartThings Cloud or external servers.
+- **Instant Running-App Telemetry:** On-TV `<tizen:service>` pushes foreground app changes over WebSocket within ~1 second and cleanly filters `source_list` to user-launchable apps.
+- **Exact Volume, Mute & Input Control:** Uses Samsung IP Control (`:1515` / `:1516`) for direct `0–100` volume levels, mute state, and live HDMI/TV tuner switching with automatic UPnP (`:9197`) fallback.
+- **TV Settings Selects:** Change **Audio output** (TV Speaker, Optical, HDMI/Wi-Fi external speakers, read-only Q-Symphony `TV + Soundbar`), **Sound mode**, and **Picture mode** directly from Home Assistant.
+- **Linked Q-Series Soundbar & Q-Symphony (`:1516`):** Automatically discovers compatible local soundbars, exposes independent power/volume/mute/input/sound mode/codec controls even while the TV is off, and mirrors/delegates TV volume controls during Q-Symphony.
+- **Force-Kill Apps (`samsung_tizen_local.kill_app`):** Stop frozen or background apps directly from Home Assistant automations or scripts.
+- **Fast Standby Wake Recovery:** Wake-on-LAN triggers sub-second WS reconnect and IP Control backoff reset (`~3.4 s` full recovery on tested hardware).
+- **Safe Coexistence:** Leaves Tizen Developer Mode `Host PC IP` at `127.0.0.1` (compatible with TizenTube and other sideloaded apps) and leaves SmartThings untouched.
+
+---
+
+## Why Samsung Tizen Local?
+
+| Capability | Samsung Tizen Local | Native `:8001`/`:8002` Only | SmartThings Cloud | Open SDB (`:26201`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **No Cloud / Internet Required** | ✅ | ✅ | ❌ | ✅ |
+| **Instant Foreground App State** | ✅ | ⚠️ Poll / `401` quirks | ⚠️ Delayed | ⚠️ Requires open debug port |
+| **Launch & Force-Kill Apps** | ✅ | ⚠️ Often `401` / no kill | ⚠️ Limited | ✅ |
+| **Exact Volume (0–100) & HDMI Readback** | ✅ | ❌ Blind `VOL+`/`VOL-` only | ⚠️ Delayed | ❌ |
+| **TV Sound / Picture / Audio Output Selects** | ✅ | ❌ | ⚠️ Partial | ❌ |
+| **Local Q-Series Soundbar + Q-Symphony** | ✅ | ❌ | ⚠️ Cloud-only | ❌ |
+| **Protected by IP Allowlist + Bearer Token** | ✅ | ⚠️ Prompt only | Cloud OAuth | ❌ Unauthenticated LAN root bridge |
+
+---
+
+## Tested Devices & Compatibility
+
+| Device Type | Tested Model | OS / Firmware | Status |
+| :--- | :--- | :--- | :--- |
+| **Samsung Smart TV** | `GQ55Q70RGTXZG` (Q70R) | Tizen `5.0` (`19_MUSEM_QTV`) | ✅ Verified (daily-driver stable) |
+| **Samsung Soundbar** | `HW-Q810GD` (Q-Series) | `SAT-MT8532D24WWC-1072.1` | ✅ Verified (`:1516` + Q-Symphony) |
+| **Home Assistant** | Home Assistant OS (Pi 5) | HA Core `2025` / `2026+` | ✅ Verified |
+
+- **2020–2025+ Samsung TVs (Tizen `5.5` – `9+`):** Support for `:1516` IP Control is built in, though physical hardware verification by the community is still welcome. If you test another model, please submit a [Device Compatibility report](./.github/ISSUE_TEMPLATE/device_compatibility.yml).
+- **Legacy WAM Soundbars (`:56001`):** Pre-2019/2020 Multiroom speakers without `:1516` IP Control are not currently supported.
+
+---
+
+## Prerequisites
+
+### 1. Samsung TV Settings
+Configure these options on your TV before setup (exact menu names vary by Tizen version):
+
+- **Static IPs / DHCP Reservations:** Assign static IP addresses (or router DHCP reservations) to **Home Assistant**, your **Samsung TV**, and your optional **Soundbar** so IP changes never break the integration or trigger the On-TV Agent's IP allowlist block.
+- **Wired Ethernet Connection:** Connect the TV (and ideally Home Assistant) to your **home router or network switch** via Ethernet *(not directly cable-to-cable)* so Wake-on-LAN works reliably from standby.
+- **Same Subnet or Routed VLANs:** Keeping Home Assistant, the TV, and the Soundbar on the **same subnet/VLAN** works out of the box. Cross-VLAN setups are also supported if your router/firewall allows Home Assistant → TV `TCP` ports `8765`, `1515`/`1516`, `8001`, `8002` (and Soundbar `TCP 1516`), forwards Wake-on-LAN (`UDP 9` / directed broadcast) into the TV VLAN, and applies **SNAT / masquerade** if needed (`:9197` UPnP and `:8001` app kick-start reject non-local subnets with `HTTP 401`, though `on-boot="true"` + `:1515`/`:8765` work normally).
+- **IP Remote:** `Settings → General → Network → Expert Settings → IP Remote` → **Enable**
+- **Power On with Mobile:** `Settings → General → Network → Expert Settings → Power On with Mobile` → **On**
+- **Access Notification:** `Settings → General → External Device Manager → Device Connect Manager → Access Notification` → **First Time Only**
+
+### 2. Apps2Samsung & Developer Mode *(for the On-TV Agent)*
+Installing the companion on-TV agent (`tv-agent`) requires **[Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)** (no Tizen Studio installation needed):
+
+1. Install **Apps2Samsung TV-Store** on your TV and **`apps2samsung-cli` (v3.3.1+)** on your computer from the official [Apps2Samsung repository](https://github.com/Apps2Samsung/Apps2Samsung).
+2. Enable **Developer Mode** on your TV (**Apps → Developer Mode = On**), keep **Host PC IP** set to `127.0.0.1`, and perform a **cold reboot** (hold the TV remote **Power** button for ~5 seconds until the Samsung logo appears).
+
+### 3. Linked Q-Series Soundbar *(Optional)*
+If you want local Soundbar and Q-Symphony control:
+- Open the **SmartThings** mobile app → select your Soundbar → **Settings** → turn on **IP Control** (opens local port `:1516`).
+
+---
+
+## Installation
+
+### 1. Install the On-TV Agent (`tv-agent`)
+
+> [!IMPORTANT]
+> Keep your TV remote in hand during installation and initial pairing to accept on-screen prompts.
+
+1. On the TV, open **Apps2Samsung TV-Store** and temporarily turn on **"Connect from Apps2Samsung"**.
+2. Install the **generic (secret-free)** `samsung-tizen-local-agent.wgt`:
+   - **Recommended:** Download `samsung-tizen-local-agent.wgt` from [GitHub Releases](https://github.com/molhamalnasr/samsung-tizen-local/releases/latest) (or install directly from Apps2Samsung TV-Store once published), then sideload via `apps2samsung-cli`:
+     ```zsh
+     apps2samsung-cli install ./samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
+     ```
+   - **Or build locally from source:**
+     ```zsh
+     python3 scripts/build_wgt.py --generic --boot-attrs
+     apps2samsung-cli install ./dist/samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
+     ```
+   <details>
+   <summary>Advanced: Pre-locking Home Assistant IP &amp; token at build time</summary>
+
+   If you prefer pre-baking your HA IP (`192.168.1.50`) and generating `tv-agent/config.local.json` ahead of time instead of using 60s Pair Mode on the TV UI:
+   ```zsh
+   python3 scripts/build_wgt.py --boot-attrs --allow-ip 192.168.1.50
+   apps2samsung-cli install ./dist/samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
+   ```
+   Copy the generated 64-character `token` from `tv-agent/config.local.json` (created automatically by `build_wgt.py`).
+
+   </details>
+3. **Turn off "Connect from Apps2Samsung"** inside Apps2Samsung TV-Store once installation completes.
+4. Perform a **cold reboot** of the TV (hold the remote **Power** button for ~5 seconds until the Samsung logo appears) so Tizen clears any old service process, loads the newly installed configuration, and activates `on-boot="true"` auto-start.
+5. Open **Samsung Tizen Local Agent** once on the TV (confirm it shows `READY TO PAIR`) — keep the TV remote handy so you can activate **60s Pair Mode** during Step 3 below.
+
+### 2. Install the Home Assistant Integration
+
+#### Option A: HACS (Recommended)
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
+
+1. Click the badge above (or in Home Assistant go to **HACS → Integrations → ⋮ → Custom repositories** and add `https://github.com/molhamalnasr/samsung-tizen-local` with category **Integration**).
+2. Search for **Samsung Tizen Local** in HACS and click **Download**.
+3. Restart Home Assistant.
+
+<details>
+<summary>Option B: Manual Installation</summary>
+
+1. Download or clone this repository.
+2. Copy the `custom_components/samsung_tizen_local` folder into `<config_dir>/custom_components/samsung_tizen_local` on your Home Assistant server.
+3. Restart Home Assistant.
+
+</details>
+
+### 3. Add & Activate in Home Assistant (Using 60s TV Pair Mode)
+1. In Home Assistant, go to **Settings → Devices & Services → Add Integration → Samsung Tizen Local**.
+2. **TV Connection:** Enter your TV IP address (`<TV_IP>`) and click **Submit** *(Friendly Name and MAC address are auto-detected — leave them blank unless you want to override them)*.
+3. **IP Control (`:1515` / `:1516`):** Keep the auto-detected port (`1515` for 2019 Tizen 5.0, `1516` for 2020+ Tizen), click **Submit**, and press **Allow** on your TV if prompted.
+4. **WebSocket Remote (`:8002`):** Click **Submit** and press **Allow** on your TV if prompted.
+5. **On-TV Agent (`:8765`) & Optional Linked Soundbar (`:1516`):**
+   - On your TV, make sure **Samsung Tizen Local Agent** is open (`READY TO PAIR`) and press **OK** on the TV remote to start **60s Pair Mode** — a large **6-digit pairing code** and countdown appear on screen.
+   - In Home Assistant, enter that **6-digit code** into **6-Digit TV Pairing Code (recommended)** *(leave **Agent Bearer Token** blank unless using an advanced pre-baked build)*.
+   - *(Optional)* Enter or confirm the auto-discovered **Linked Samsung Soundbar IP** (`<SOUNDBAR_IP>`) and port `1516`.
+   - Click **Submit** — the TV screen switches immediately to green **`PAIRED WITH <HA_IP>`**, saves the new token and allowlist on the TV, and Home Assistant creates all TV and Soundbar entities.
+
+---
+
+## Entities & Services
+
+| Device | Platform | Provided Entities / Actions |
+| :--- | :--- | :--- |
+| **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs + user apps, current running app |
+| **TV** | `remote` | Navigation, playback, channel/number keys, power commands |
+| **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode** |
+| **TV** | `sensor` | **Active input**, **Foreground app**, **TV profile** |
+| **TV** | `binary_sensor` | **On-TV agent connected**, **IP Control connected** |
+| **Soundbar** *(optional)* | `media_player` | Independent Power, Volume, Mute, Input source, Sound mode *(works while TV is off)* |
+| **Soundbar** *(optional)* | `select` | **Sound mode** *(auto-narrows to `Adaptive Sound` / `Game` in Q-Symphony)*, **Input source** |
+| **Soundbar** *(optional)* | `sensor` / `binary_sensor` | **Audio codec**, **IP Control connected** |
+| **Service** | `samsung_tizen_local.kill_app` | Force-close an app by `app_id` (and optional `host`) |
+
+---
+
+## Troubleshooting
+
+- **Missed the TV's on-screen "Allow" popup?** Turn IP Control or Remote access back on cleanly by removing and re-adding, or verify **Access Notification** is set to **First Time Only** on the TV.
+- **Soundbar setup fails (`port 1516` unreachable):** Open the **SmartThings** mobile app → your Soundbar → **Settings** and enable **IP Control** (`:1516` is closed until enabled).
+- **6-digit Pair Mode code rejected or expired:** Pair Mode stays active for 60 seconds (max 5 failed attempts). Open **Samsung Tizen Local Agent** on the TV and press **OK** to generate a fresh code.
+- **TV/Soundbar is on another VLAN (`HTTP 401` on UPnP / Wake-on-LAN doesn't wake):** Ensure Home Assistant is allowed to reach TCP `8765`, `1515`/`1516`, `8001`, `8002`, forward `UDP 9` / directed broadcast for Wake-on-LAN, and add SNAT/masquerade if `:9197` or `:8001` kick-start returns `401`.
+
+---
+
+## Known Limitations
+
+Samsung's local firmware imposes several hardware constraints (such as single active `:1515` tokens, `Subwoofer` / `EQ` controls remaining SmartThings-only on `:1516` soundbars, and Q-Symphony reporting a read-only `TV + Soundbar` audio output). See [docs/LIMITATIONS.md](./docs/LIMITATIONS.md) for the full technical list and [docs/ROADMAP.md](./docs/ROADMAP.md) for deferred future hardware support.
+
+---
+
+## Contributing, Security & License
+
+- **Contributions & Bug Reports:** See [CONTRIBUTING.md](./CONTRIBUTING.md) for development checks (`pytest`, `ruff`, ES5 tests) and hardware probe instructions.
+- **Security Policy:** See [SECURITY.md](./SECURITY.md) for dual-gate authentication details and vulnerability reporting.
+- **Changelog:** See [CHANGELOG.md](./CHANGELOG.md).
+- **License:** Released under the [MIT License](./LICENSE).

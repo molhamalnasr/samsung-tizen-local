@@ -1,0 +1,49 @@
+name: Device Compatibility Report
+description: Submit hardware probe findings for a Samsung TV (Tizen 5–9+) or Soundbar.
+title: "[Device]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping expand tested device coverage!
+        Please run `python3 scripts/probe_tv.py --host <TV_IP>` (and/or `python3 scripts/probe_soundbar.py --host <SOUNDBAR_IP>`) and scrub any real MAC addresses, UUIDs, or tokens before pasting.
+  - type: input
+    id: device_type
+    attributes:
+      label: Device Type & Model Number
+      placeholder: "e.g., Samsung S90C OLED (Tizen 7.0) or HW-Q990D Soundbar"
+    validations:
+      required: true
+  - type: dropdown
+    id: ip_control_port
+    attributes:
+      label: Working IP Control Port
+      options:
+        - "1515 (Pre-2020 Tizen)"
+        - "1516 (2020+ Tizen / Q-Series Soundbar)"
+        - "Both closed / Unknown"
+    validations:
+      required: true
+  - type: checkboxes
+    id: working_features
+    attributes:
+      label: Verified Working Capabilities
+      options:
+        - label: Wake-on-LAN standby wake
+        - label: IP Control power / volume / mute / inputSource
+        - label: TV Audio Output / Sound Mode / Picture Mode selects
+        - label: On-TV Agent (:8765) --boot-attrs auto-start & app tracking
+        - label: Linked Soundbar (:1516) / Q-Symphony coordination
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Sanitized Probe Output (`probe_tv.py` / `probe_soundbar.py`)
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Firmware Quirks or Mode Limitations Observed
+      description: Note any unsupported methods, readback quirks, or model-specific options.

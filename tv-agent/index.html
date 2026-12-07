@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Samsung Tizen Local Agent</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #0d1117;
+            color: #e6edf3;
+            font-family: Roboto, Arial, sans-serif;
+        }
+        .container {
+            box-sizing: border-box;
+            width: 100%;
+            height: 100%;
+            padding: 56px 96px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .card {
+            background: #161b22;
+            border: 2px solid #30363d;
+            border-radius: 18px;
+            padding: 36px 48px;
+            max-width: 1280px;
+        }
+        h1 {
+            margin: 0 0 10px 0;
+            font-size: 44px;
+            color: #ffffff;
+        }
+        .subtitle {
+            font-size: 22px;
+            color: #8b949e;
+            margin-bottom: 24px;
+        }
+        .top-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 22px;
+        }
+        .badge {
+            display: inline-block;
+            padding: 8px 18px;
+            border-radius: 999px;
+            font-size: 22px;
+            font-weight: 700;
+            background: #1f6feb;
+            color: #ffffff;
+        }
+        .badge.ok { background: #238636; }
+        .badge.warn { background: #9e6a03; }
+        .badge.err { background: #da3633; }
+        .pair-btn {
+            font-size: 22px;
+            font-weight: 700;
+            padding: 12px 26px;
+            border-radius: 10px;
+            border: 2px solid #41BDF5;
+            background: #1f6feb;
+            color: #ffffff;
+            cursor: pointer;
+        }
+        .pair-btn.active {
+            background: #6e7681;
+            border-color: #c9d1d9;
+        }
+        .pair-box {
+            display: none;
+            margin-bottom: 22px;
+            padding: 22px 28px;
+            border-radius: 12px;
+            border: 2px solid #41BDF5;
+            background: #0b1622;
+        }
+        .pair-box.visible {
+            display: block;
+        }
+        .pair-code {
+            font-family: monospace;
+            font-size: 56px;
+            font-weight: 700;
+            letter-spacing: 10px;
+            color: #41BDF5;
+            margin: 8px 0;
+        }
+        .pair-meta {
+            font-size: 20px;
+            color: #c9d1d9;
+        }
+        .grid {
+            display: flex;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+        }
+        .row {
+            width: 50%;
+            box-sizing: border-box;
+            padding: 8px 16px 8px 0;
+            font-size: 22px;
+        }
+        .label {
+            color: #8b949e;
+            display: inline-block;
+            min-width: 210px;
+        }
+        .val {
+            color: #f0f6fc;
+            font-family: monospace;
+        }
+        pre {
+            margin: 10px 0 0 0;
+            background: #0b0f14;
+            border: 1px solid #30363d;
+            border-radius: 10px;
+            padding: 16px;
+            font-size: 17px;
+            color: #c9d1d9;
+            white-space: pre-wrap;
+            max-height: 360px;
+            overflow: auto;
+        }
+        .hint {
+            margin-top: 18px;
+            font-size: 20px;
+            color: #8b949e;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="card">
+        <h1>Samsung Tizen Local Agent</h1>
+        <div class="subtitle">Local Home Assistant Telemetry &amp; App Lifecycle Service</div>
+        <div class="top-bar">
+            <div id="status-badge" class="badge">STARTING SERVICE...</div>
+            <button id="pair-btn" class="pair-btn" type="button">Pair Home Assistant (60s) [OK]</button>
+        </div>
+        <div id="pair-box" class="pair-box">
+            <div class="pair-meta">Enter this 6-digit pairing code in Home Assistant (expires in <span id="pair-ttl">60</span>s):</div>
+            <div id="pair-code" class="pair-code">------</div>
+            <div class="pair-meta">Home Assistant will automatically lock this TV's allowlist to its IP and save a new Bearer token.</div>
+        </div>
+        <div class="grid">
+            <div class="row"><span class="label">Agent Port:</span><span id="val-port" class="val">-</span></div>
+            <div class="row"><span class="label">Node / Tizen:</span><span id="val-runtime" class="val">-</span></div>
+            <div class="row"><span class="label">Allowed IPs:</span><span id="val-ips" class="val">-</span></div>
+            <div class="row"><span class="label">Token Preview:</span><span id="val-token" class="val">-</span></div>
+            <div class="row"><span class="label">WS Clients:</span><span id="val-ws" class="val">-</span></div>
+            <div class="row"><span class="label">Running Apps:</span><span id="val-apps" class="val">-</span></div>
+        </div>
+        <pre id="details-box" tabindex="0">Starting background AgentService...</pre>
+        <div id="hint-text" class="hint">Checking agent status... OK to toggle 60s Pair Mode, Up/Down to scroll, Back/Exit to hide.</div>
+    </div>
+</div>
+<script>
+"use strict";
+(function () {
+    var statusBadge = document.getElementById("status-badge");
+    var detailsBox = document.getElementById("details-box");
+    var hintText = document.getElementById("hint-text");
+    var pairBtn = document.getElementById("pair-btn");
+    var pairBox = document.getElementById("pair-box");
+    var pairCodeEl = document.getElementById("pair-code");
+    var pairTtlEl = document.getElementById("pair-ttl");
+
+    var autoHideTimer = null;
+    var autoHideRemaining = 5;
+    var autoHideCancelled = false;
+    var pairPollTimer = null;
+    var serviceReady = false;
+    var wasPairingActive = false;
+    var isCurrentlyPaired = false;
+    var launchDeadline = Date.now() + 30000;
+
+    function setText(id, txt) {
+        var el = document.getElementById(id);
+        if (el) el.textContent = txt;
+    }
+
+    function formatPairCode(code) {
+        if (!code || code.length !== 6) return code || "------";
+        return code.slice(0, 3) + " " + code.slice(3);
+    }
+
+    function hideApp() {
+        try {
+            if (window.tizen && tizen.application) {
+                tizen.application.getCurrentApplication().hide();
+                return;
+            }
+        } catch (e) {}
+        try {
+            tizen.application.getCurrentApplication().exit();
+        } catch (e2) {}
+    }
+
+    function updateScrollHint() {
+        var maxScroll = Math.max(0, detailsBox.scrollHeight - detailsBox.clientHeight);
+        var pct = maxScroll > 0 ? Math.round((detailsBox.scrollTop / maxScroll) * 100) : 100;
+        hintText.textContent = "Scroll: " + pct + "% | OK: Pair Home Assistant (60s), Up/Down: Scroll, 0/Red: Refresh, Back: Hide.";
+    }
+
+    function cancelAutoHide() {
+        autoHideCancelled = true;
+        if (autoHideTimer) {
+            clearInterval(autoHideTimer);
+            autoHideTimer = null;
+        }
+        updateScrollHint();
+    }
+
+    function startAutoHide() {
+        if (autoHideCancelled || autoHideTimer || !isCurrentlyPaired || wasPairingActive) return;
+        autoHideTimer = setInterval(function () {
+            autoHideRemaining -= 1;
+            if (autoHideRemaining <= 0) {
+                clearInterval(autoHideTimer);
+                autoHideTimer = null;
+                hideApp();
+            } else {
+                hintText.textContent = "Auto-hiding in " + autoHideRemaining + "s. Press OK to Pair Home Assistant, Up/Down to scroll.";
+            }
+        }, 1000);
+    }
+
+    function stopPairPolling() {
+        if (pairPollTimer) {
+            clearInterval(pairPollTimer);
+            pairPollTimer = null;
+        }
+    }
+
+    function requestJson(method, url, onOk, onErr) {
+        var xhr = new XMLHttpRequest();
+        xhr.open(method, url, true);
+        xhr.timeout = 2500;
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                    onOk(JSON.parse(xhr.responseText));
+                } catch (e) {
+                    onErr("Invalid JSON from " + url);
+                }
+            } else {
+                onErr("HTTP " + xhr.status + " from " + url);
+            }
+        };
+        xhr.ontimeout = function () { onErr("Timeout on " + url); };
+        xhr.onerror = function () { onErr("Network error on " + url); };
+        xhr.send();
+    }
+
+    function renderPairingState(data) {
+        var pairing = data.pairing || {};
+        isCurrentlyPaired = Boolean(data.paired);
+        if (pairing.active) {
+            wasPairingActive = true;
+            cancelAutoHide();
+            pairBox.className = "pair-box visible";
+            pairCodeEl.textContent = formatPairCode(pairing.code);
+            pairTtlEl.textContent = String(pairing.expires_in_s || 0);
+            pairBtn.textContent = "Cancel Pair Mode [OK]";
+            pairBtn.className = "pair-btn active";
+            if (!pairPollTimer) {
+                pairPollTimer = setInterval(function () { pollStatus(); }, 1000);
+            }
+        } else {
+            pairBox.className = "pair-box";
+            pairBtn.textContent = "Pair Home Assistant (60s) [OK]";
+            pairBtn.className = "pair-btn";
+            stopPairPolling();
+            if (wasPairingActive && isCurrentlyPaired) {
+                wasPairingActive = false;
+                statusBadge.textContent = "PAIRED WITH " + ((data.allowed_ips || [])[0] || "HOME ASSISTANT");
+                statusBadge.className = "badge ok";
+                hintText.textContent = "Home Assistant paired! Press OK to pair another controller, or Back/Exit to hide.";
+            } else {
+                wasPairingActive = false;
+            }
+        }
+    }
+
+    function renderStatus(data) {
+        serviceReady = true;
+        renderPairingState(data);
+        if (!data.paired) {
+            statusBadge.textContent = "READY TO PAIR";
+            statusBadge.className = "badge warn";
+            cancelAutoHide();
+            hintText.textContent = "Press OK to start 60s Home Assistant Pair Mode, or Back/Exit to hide.";
+        } else if (!wasPairingActive && statusBadge.textContent.indexOf("PAIRED WITH ") !== 0) {
+            statusBadge.textContent = data.ok ? "AGENT RUNNING" : "AGENT ERROR";
+            statusBadge.className = data.ok ? "badge ok" : "badge err";
+        }
+        setText("val-port", String(data.port || 8765));
+        var caps = data.capabilities || {};
+        setText("val-runtime", (data.node || "-") + " / Tizen " + (caps.tizen_version || "-"));
+        setText("val-ips", (data.allowed_ips || []).join(", "));
+        setText("val-token", data.token_preview || "-");
+        setText("val-ws", String(data.ws_clients || 0));
+        setText("val-apps", String(data.running_app_count || 0));
+        detailsBox.textContent = JSON.stringify(data, null, 2);
+        startAutoHide();
+    }
+
+    function pollStatus(launchErr) {
+        requestJson("GET", "http://127.0.0.1:8765/local-status", renderStatus, function () {
+            if (Date.now() < launchDeadline && !serviceReady) {
+                setTimeout(function () { pollStatus(launchErr); }, 800);
+                return;
+            }
+            requestJson("GET", "http://127.0.0.1:8766/error", function (errData) {
+                statusBadge.textContent = "SERVICE ERROR";
+                statusBadge.className = "badge err";
+                detailsBox.textContent = "Launch error: " + (launchErr || "timeout") + "\n\n" + JSON.stringify(errData, null, 2);
+            }, function (msg) {
+                statusBadge.textContent = "SERVICE UNREACHABLE";
+                statusBadge.className = "badge err";
+                detailsBox.textContent = "Agent unreachable: " + msg + (launchErr ? ("\nLaunch error: " + launchErr) : "");
+            });
+        });
+    }
+
+    function togglePairMode() {
+        cancelAutoHide();
+        var endpoint = wasPairingActive
+            ? "http://127.0.0.1:8765/local-pair/cancel"
+            : "http://127.0.0.1:8765/local-pair/start";
+        requestJson("POST", endpoint, function () {
+            pollStatus();
+        }, function (msg) {
+            hintText.textContent = "Pair request failed: " + msg;
+        });
+    }
+
+    if (pairBtn) {
+        pairBtn.addEventListener("click", togglePairMode);
+    }
+
+    document.addEventListener("keydown", function (ev) {
+        cancelAutoHide();
+        if (ev.keyCode === 38) {
+            ev.preventDefault();
+            detailsBox.scrollTop = Math.max(0, detailsBox.scrollTop - 120);
+            updateScrollHint();
+        } else if (ev.keyCode === 40) {
+            ev.preventDefault();
+            detailsBox.scrollTop += 120;
+            updateScrollHint();
+        } else if (ev.keyCode === 427 || ev.keyCode === 33) {
+            ev.preventDefault();
+            detailsBox.scrollTop = Math.max(0, detailsBox.scrollTop - 280);
+            updateScrollHint();
+        } else if (ev.keyCode === 428 || ev.keyCode === 34) {
+            ev.preventDefault();
+            detailsBox.scrollTop += 280;
+            updateScrollHint();
+        } else if (ev.keyCode === 13) {
+            ev.preventDefault();
+            togglePairMode();
+        } else if (ev.keyCode === 403 || ev.keyCode === 48) {
+            pollStatus();
+        } else if (ev.keyCode === 10009 || ev.keyCode === 27 || ev.keyCode === 10182) {
+            hideApp();
+        }
+    });
+
+    try {
+        var pkgId = tizen.application.getCurrentApplication().appInfo.packageId;
+        var serviceId = pkgId + ".AgentService";
+        tizen.application.launchAppControl(
+            new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
+            serviceId,
+            function () {
+                pollStatus();
+            },
+            function (err) {
+                pollStatus(err && err.message ? err.message : String(err));
+            }
+        );
+    } catch (e) {
+        pollStatus(e && e.message ? e.message : String(e));
+    }
+    setTimeout(function () { pollStatus(); }, 1000);
+})();
+</script>
+</body>
+</html>
