@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions (Questions & Setup Help)
+    url: https://github.com/molhamalnasr/samsung-tizen-local/discussions
+    about: Ask setup questions, share Home Assistant automations, or discuss TV/Soundbar compatibility.
+  - name: Known Samsung Firmware Limitations
+    url: https://github.com/molhamalnasr/samsung-tizen-local/blob/main/docs/LIMITATIONS.md
+    about: Check documented Samsung TV and Q-Series Soundbar firmware boundaries before opening a bug report.

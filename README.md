@@ -4,7 +4,8 @@
 
 # Samsung Tizen Local
 
-[![Status: Beta](https://img.shields.io/badge/Status-Beta-blue)](#tested-devices--compatibility)
+[![CI](https://github.com/molhamalnasr/samsung-tizen-local/actions/workflows/ci.yml/badge.svg)](https://github.com/molhamalnasr/samsung-tizen-local/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/molhamalnasr/samsung-tizen-local)](https://github.com/molhamalnasr/samsung-tizen-local/releases/latest)
 [![HACS: Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
