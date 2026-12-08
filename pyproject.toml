@@ -1,6 +1,6 @@
 [project]
 name = "samsung-tizen-local"
-version = "0.2.1"
+version = "0.2.2"
 description = "Modular local Home Assistant integration and on-TV agent client for Samsung Tizen TVs"
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.9.0", "wakeonlan>=3.1.0"]

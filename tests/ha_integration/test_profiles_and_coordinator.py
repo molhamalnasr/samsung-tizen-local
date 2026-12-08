@@ -171,13 +171,14 @@ async def test_coordinator_merging_fallback_and_entities() -> None:
     agent_mock.async_launch_app.assert_awaited_once_with("xvvl3S1TT1.TizenTubeStandalone")
     ws_mock.async_send_key.assert_awaited_once_with("KEY_ENTER")
 
-    # Play/Pause toggle sends native KEY_PLAY_BACK (explicit play/pause keep KEY_PLAY/KEY_PAUSE)
+    # Both play_pause and play toggle natively via KEY_PLAY_BACK (HA frontend sends
+    # media_play when TV state stays ON); explicit pause keeps KEY_PAUSE
     ws_mock.async_send_key.reset_mock()
     await mp.async_media_play_pause()
     ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY_BACK")
     ws_mock.async_send_key.reset_mock()
     await mp.async_media_play()
-    ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY")
+    ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY_BACK")
     ws_mock.async_send_key.reset_mock()
     await mp.async_media_pause()
     ws_mock.async_send_key.assert_awaited_once_with("KEY_PAUSE")

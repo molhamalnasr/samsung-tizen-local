@@ -134,7 +134,12 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
         await self.coordinator.async_select_source(source)
 
     async def async_media_play(self) -> None:
-        await self.coordinator.async_send_key("KEY_PLAY")
+        """Toggle playback natively.
+
+        HA Frontend's More-Info, Media Control, and Tile cards dispatch
+        `media_play` (not `media_play_pause`) when a TV stays in state `ON`.
+        """
+        await self.coordinator.async_send_key("KEY_PLAY_BACK")
 
     async def async_media_pause(self) -> None:
         await self.coordinator.async_send_key("KEY_PAUSE")
