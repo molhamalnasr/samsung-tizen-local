@@ -139,6 +139,10 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
     async def async_media_pause(self) -> None:
         await self.coordinator.async_send_key("KEY_PAUSE")
 
+    async def async_media_play_pause(self) -> None:
+        """Toggle playback natively (TV state stays ON without PLAYING/PAUSED feedback)."""
+        await self.coordinator.async_send_key("KEY_PLAY_BACK")
+
     async def async_media_stop(self) -> None:
         await self.coordinator.async_send_key("KEY_STOP")
 
