@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Verify release tag matches repo versions
+        run: python3 scripts/bump_version.py --check --tag "${GITHUB_REF_NAME}"
       - name: Verify TV Agent & Home Assistant integration tests
         run: |
           node tests/tv_agent/test_agent.js
