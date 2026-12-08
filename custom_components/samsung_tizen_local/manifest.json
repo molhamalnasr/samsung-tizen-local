@@ -15,5 +15,5 @@
   "requirements": [
     "wakeonlan>=3.1.0"
   ],
-  "version": "0.2.2"
+  "version": "0.2.3"
 }
