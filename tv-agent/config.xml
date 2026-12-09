@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="https://local.homeassistant.samsung.agent" version="0.2.3" viewmodes="maximized">
+<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="https://local.homeassistant.samsung.agent" version="0.2.4" viewmodes="maximized">
     <access origin="*" subdomains="true"></access>
     <tizen:allow-navigation href="*"></tizen:allow-navigation>
     <tizen:application id="stlAgent01.SamsungTizenLocalAgent" package="stlAgent01" required_version="5.0"></tizen:application>
