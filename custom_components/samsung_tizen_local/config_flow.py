@@ -220,23 +220,29 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
             sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
 
-            resolved_token = await self._async_resolve_agent_token(
-                host=self._data[CONF_HOST],
-                port=port,
-                pair_code=pair_code,
-                token=token,
-                errors=errors,
-            )
-            if not errors and resolved_token:
-                self._data[CONF_AGENT_PORT] = port
-                self._data[CONF_AGENT_TOKEN] = resolved_token
-                self._data[CONF_KICKSTART_AGENT] = bool(user_input.get(CONF_KICKSTART_AGENT, True))
-
-            if not errors and sb_host:
+            sb_data: dict[str, Any] = {}
+            if sb_host:
                 sb_data = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
-                self._data.update(sb_data)
+
+            resolved_token = ""
+            if not errors:
+                resolved_token = await self._async_resolve_agent_token(
+                    host=self._data[CONF_HOST],
+                    port=port,
+                    pair_code=pair_code,
+                    token=token,
+                    errors=errors,
+                )
 
             if not errors:
+                if resolved_token:
+                    self._data[CONF_AGENT_PORT] = port
+                    self._data[CONF_AGENT_TOKEN] = resolved_token
+                    self._data[CONF_KICKSTART_AGENT] = bool(
+                        user_input.get(CONF_KICKSTART_AGENT, True)
+                    )
+                if sb_data:
+                    self._data.update(sb_data)
                 return self.async_create_entry(title=self._data[CONF_NAME], data=self._data)
 
         suggested_sb = await self._async_suggest_soundbar_host()
@@ -265,17 +271,32 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
             sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
 
-            resolved_token = await self._async_resolve_agent_token(
-                host=host,
-                port=port,
-                pair_code=pair_code,
-                token=token,
-                errors=errors,
+            existing_sb_host = str(entry.data.get(CONF_SOUNDBAR_HOST, "") or "").strip()
+            existing_sb_port = int(entry.data.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
+            existing_sb_token = str(entry.data.get(CONF_SOUNDBAR_TOKEN, "") or "").strip()
+            sb_unchanged = bool(
+                sb_host
+                and sb_host == existing_sb_host
+                and sb_port == existing_sb_port
+                and existing_sb_token
             )
 
+            # Validate/pair a new or changed soundbar BEFORE consuming a one-time TV pair code.
+            # If the soundbar host/port is unchanged and already has a token, preserve it so a
+            # temporarily offline soundbar never blocks re-pairing the TV agent.
             sb_updates: dict[str, Any] = {}
-            if not errors and sb_host:
+            if sb_host and not sb_unchanged:
                 sb_updates = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
+
+            resolved_token = ""
+            if not errors:
+                resolved_token = await self._async_resolve_agent_token(
+                    host=host,
+                    port=port,
+                    pair_code=pair_code,
+                    token=token,
+                    errors=errors,
+                )
 
             if not errors:
                 new_data = dict(entry.data)
@@ -287,7 +308,8 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 else:
                     new_data.pop(CONF_AGENT_TOKEN, None)
                 if sb_host:
-                    new_data.update(sb_updates)
+                    if sb_updates:
+                        new_data.update(sb_updates)
                 else:
                     for key in (
                         CONF_SOUNDBAR_HOST,
