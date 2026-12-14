@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -25,6 +27,7 @@ from .adapters.ip_control import (
 from .adapters.rest_info import SamsungRestInfoClient
 from .adapters.soundbar_ip_control import SamsungSoundbarIPControlClient
 from .adapters.tizen_agent import TizenAgentClient, TizenAgentError
+from .adapters.upnp_avtransport import UpnpAVTransportClient, UpnpAVTransportError
 from .adapters.upnp_volume import UpnpVolumeClient, UpnpVolumeError
 from .adapters.wol import async_send_wol
 from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteError
@@ -135,6 +138,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         ip_control: SamsungIPControlClient | None = None,
         ws_remote: SamsungWSRemoteClient | None = None,
         upnp_volume: UpnpVolumeClient | None = None,
+        upnp_avtransport: UpnpAVTransportClient | None = None,
         agent_client: TizenAgentClient | None = None,
         soundbar_host: str | None = None,
         soundbar_port: int = DEFAULT_SOUNDBAR_PORT,
@@ -159,6 +163,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._last_kickstart_ts = 0.0
         self._last_external_speakers_ts = 0.0
         self._last_selected_external_speaker: str | None = None
+        self._restore_task: asyncio.Task[Any] | None = None
 
         self.capabilities = TVCapabilities(
             ip_control_available=bool(ip_control or ip_control_token),
@@ -191,6 +196,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             session=session,
         )
         self.upnp_volume = upnp_volume or UpnpVolumeClient(
+            host, port=upnp_port or profile.upnp_port, session=session
+        )
+        self.upnp_avtransport = upnp_avtransport or UpnpAVTransportClient(
             host, port=upnp_port or profile.upnp_port, session=session
         )
         self.agent_client: TizenAgentClient | None = agent_client or (
@@ -236,6 +244,11 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
 
     async def async_stop(self) -> None:
         """Stop background push listeners cleanly."""
+        if self._restore_task is not None and not self._restore_task.done():
+            self._restore_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._restore_task
+        self._restore_task = None
         if self.agent_client is not None:
             await self.agent_client.async_stop()
 
@@ -764,6 +777,87 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 f"Could not send remote command to {self.tv_name} ({self.host}). "
                 "Verify the TV is reachable and remote access is allowed."
             ) from None
+
+    async def async_play_media_url(
+        self,
+        url: str,
+        *,
+        mime_type: str = "",
+        title: str = "Home Assistant",
+        autoplay: bool = True,
+        restore_source: bool = False,
+        restore_poll_interval: float = 1.0,
+        restore_max_wait: float = 45.0,
+    ) -> None:
+        """Cast a local HTTP media or TTS URL to the TV via UPnP AVTransport (:9197)."""
+        if self._restore_task is not None and not self._restore_task.done():
+            self._restore_task.cancel()
+            self._restore_task = None
+
+        prev_app_id = (
+            self.tv_state.foreground_app.app_id
+            if self.tv_state.foreground_app is not None
+            else None
+        )
+        prev_input = self.tv_state.input_source
+
+        try:
+            await self.upnp_avtransport.async_play_url(
+                url,
+                mime_type=mime_type,
+                title=title,
+                autoplay=autoplay,
+            )
+        except UpnpAVTransportError:
+            raise HomeAssistantError(
+                f"Could not cast media to {self.tv_name} ({self.host}) on port 9197. "
+                "Verify the TV is powered on and the media URL is reachable over HTTP."
+            ) from None
+
+        if restore_source and autoplay and (prev_app_id or prev_input):
+            self._restore_task = self.hass.async_create_task(
+                self._async_restore_after_media(
+                    prev_app_id,
+                    prev_input,
+                    poll_interval=restore_poll_interval,
+                    max_wait=restore_max_wait,
+                )
+            )
+
+    async def _async_restore_after_media(
+        self,
+        prev_app_id: str | None,
+        prev_input: str | None,
+        *,
+        poll_interval: float = 1.0,
+        max_wait: float = 45.0,
+    ) -> None:
+        """Wait for a short TTS/announcement clip to finish, then restore previous app/input."""
+        seen_playing = False
+        elapsed = 0.0
+        polls = 0
+        try:
+            while elapsed < max_wait:
+                await asyncio.sleep(poll_interval)
+                elapsed += poll_interval
+                polls += 1
+                try:
+                    state = await self.upnp_avtransport.async_get_transport_state()
+                except UpnpAVTransportError:
+                    break
+                if state in ("PLAYING", "TRANSITIONING"):
+                    seen_playing = True
+                    continue
+                if state in ("STOPPED", "NO_MEDIA_PRESENT") and (seen_playing or polls >= 3):
+                    break
+            if prev_app_id:
+                await self.async_launch_app(prev_app_id)
+            elif prev_input:
+                await self.async_select_source(prev_input)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Post-announcement source restore skipped: %s", exc)
 
     async def async_set_audio_output(self, option: str) -> None:
         """Switch TV audio output between Internal, Optical, or an external speaker."""

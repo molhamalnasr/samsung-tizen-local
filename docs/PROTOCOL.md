@@ -139,3 +139,19 @@ Supported `cmd` values:
   - `remoteKeyControl` (`{"remoteKey": "..."}`).
 - **Firmware Limitations Observed (`-32601 Method not found`):**
   - Subwoofer/woofer level, bass/treble/equalizer, per-channel levels, Night Mode, AVA, Bass Boost, and SpaceFit Sound are **not** exposed on local `:1516` JSON-RPC in firmware `SAT-MT8532D24WWC-1072.1` (they remain SmartThings/OCF-only over `:10001` mutual TLS or SmartThings cloud).
+
+---
+
+## 4. TV UPnP Media & TTS Casting (`AVTransport:1`, Port `9197`)
+
+- **Endpoint:** `POST http://<tv_ip>:9197/upnp/control/AVTransport1` (same port as `RenderingControl:1` volume fallback).
+- **Required Headers:** `Content-Type: text/xml; charset="utf-8"` and `SOAPAction: "urn:schemas-upnp-org:service:AVTransport:1#<Action>"`.
+- **Actions Used:**
+  - `Stop` (`InstanceID=0`): Best-effort reset of any prior DLNA session before loading a new URI.
+  - `SetAVTransportURI` (`InstanceID=0`, `CurrentURI`, `CurrentURIMetaData`): Loads an HTTP media/TTS URL with XML-escaped DIDL-Lite metadata (`upnp:class` mapped from MIME type: `audioItem.musicTrack`, `videoItem`, or `imageItem.photo`).
+  - `Play` (`InstanceID=0`, `Speed=1`): Starts playback immediately on the TV's native Media Player.
+  - `GetTransportInfo` (`InstanceID=0`): Returns `CurrentTransportState` (`PLAYING`, `TRANSITIONING`, `STOPPED`, `NO_MEDIA_PRESENT`).
+- **Home Assistant `media_player.play_media` & `announce=True` Restore:**
+  - `media_type="app"` launches a Tizen app via the On-TV Agent (or `:8001` REST fallback).
+  - `media-source://` URIs (including Home Assistant TTS engines and Local Media) are resolved via `media_source.async_resolve_media()` and `async_process_play_media_url()`.
+  - When `announce=True` is passed (for example from `tts.speak`), the coordinator snapshots the current foreground Tizen app (via the On-TV Agent) or active HDMI/TV input before casting, polls `GetTransportInfo` until playback finishes (bounded by a 60 s safety timeout), and automatically restores the previous app or input.

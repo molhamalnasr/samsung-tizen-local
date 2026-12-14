@@ -210,15 +210,48 @@ def _install_homeassistant_stubs() -> None:
         TURN_OFF = 512
         SELECT_SOURCE = 1024
         SELECT_SOUND_MODE = 2048
+        PLAY_MEDIA = 4096
+        BROWSE_MEDIA = 8192
+
+    class MediaType(StrEnum):
+        APP = "app"
+        MUSIC = "music"
+        VIDEO = "video"
+        IMAGE = "image"
+
+    class BrowseMedia:
+        def __init__(self, **kwargs: Any) -> None:
+            self.__dict__.update(kwargs)
 
     class MediaPlayerEntity:
         pass
 
+    mp_mod.ATTR_MEDIA_ANNOUNCE = "announce"
+    mp_mod.ATTR_MEDIA_EXTRA = "extra"
+    mp_mod.BrowseMedia = BrowseMedia
     mp_mod.MediaPlayerDeviceClass = MediaPlayerDeviceClass
     mp_mod.MediaPlayerState = MediaPlayerState
     mp_mod.MediaPlayerEntityFeature = MediaPlayerEntityFeature
     mp_mod.MediaPlayerEntity = MediaPlayerEntity
+    mp_mod.MediaType = MediaType
+    mp_mod.async_process_play_media_url = lambda hass, url: url
     sys.modules["homeassistant.components.media_player"] = mp_mod
+
+    ms_mod = types.ModuleType("homeassistant.components.media_source")
+    ms_mod.is_media_source_id = lambda value: (
+        isinstance(value, str) and value.startswith("media-source://")
+    )
+
+    async def _default_resolve_media(hass: Any, media_id: str, target_id: str | None = None) -> Any:
+        return types.SimpleNamespace(url=media_id, mime_type="audio/mpeg")
+
+    async def _default_browse_media(hass: Any, media_content_id: str | None = None) -> BrowseMedia:
+        return BrowseMedia(title="Media", media_content_id=media_content_id)
+
+    ms_mod.async_resolve_media = _default_resolve_media
+    ms_mod.async_browse_media = _default_browse_media
+    comp_mod.media_source = ms_mod
+    sys.modules["homeassistant.components.media_source"] = ms_mod
 
     rem_mod = types.ModuleType("homeassistant.components.remote")
 
