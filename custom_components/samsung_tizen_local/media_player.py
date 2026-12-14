@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components import media_source
 from homeassistant.components.media_player import (
+    ATTR_MEDIA_ANNOUNCE,
+    ATTR_MEDIA_EXTRA,
+    BrowseMedia,
     MediaPlayerDeviceClass,
     MediaPlayerEntity,
     MediaPlayerEntityFeature,
     MediaPlayerState,
+    MediaType,
+    async_process_play_media_url,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -51,6 +57,8 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
         | MediaPlayerEntityFeature.TURN_ON
         | MediaPlayerEntityFeature.TURN_OFF
         | MediaPlayerEntityFeature.SELECT_SOURCE
+        | MediaPlayerEntityFeature.PLAY_MEDIA
+        | MediaPlayerEntityFeature.BROWSE_MEDIA
     )
 
     def __init__(self, coordinator: SamsungTizenCoordinator, entry: ConfigEntry) -> None:
@@ -156,6 +164,49 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
 
     async def async_media_previous_track(self) -> None:
         await self.coordinator.async_send_key("KEY_REWIND")
+
+    async def async_play_media(
+        self,
+        media_type: MediaType | str,
+        media_id: str,
+        **kwargs: Any,
+    ) -> None:
+        """Play a TV app, local media file, or Home Assistant TTS announcement."""
+        if str(media_type).lower() == str(MediaType.APP):
+            await self.coordinator.async_launch_app(media_id)
+            return
+
+        extra: dict[str, Any] = kwargs.get(ATTR_MEDIA_EXTRA) or {}
+        metadata: dict[str, Any] = extra.get("metadata") or {}
+        title = str(extra.get("title") or metadata.get("title") or "Home Assistant")
+        autoplay = bool(extra.get("autoplay", True))
+        announce = bool(kwargs.get(ATTR_MEDIA_ANNOUNCE, False))
+
+        resolved_type = str(media_type)
+        resolved_url = media_id
+        if media_source.is_media_source_id(resolved_url):
+            sourced = await media_source.async_resolve_media(
+                self.hass, resolved_url, self.entity_id
+            )
+            resolved_type = sourced.mime_type or resolved_type
+            resolved_url = sourced.url
+
+        resolved_url = async_process_play_media_url(self.hass, resolved_url)
+        await self.coordinator.async_play_media_url(
+            resolved_url,
+            mime_type=resolved_type,
+            title=title,
+            autoplay=autoplay,
+            restore_source=announce,
+        )
+
+    async def async_browse_media(
+        self,
+        media_content_type: MediaType | str | None = None,
+        media_content_id: str | None = None,
+    ) -> BrowseMedia:
+        """Browse Home Assistant media sources (local media, TTS, etc.)."""
+        return await media_source.async_browse_media(self.hass, media_content_id)
 
 
 class SamsungSoundbarMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaPlayerEntity):

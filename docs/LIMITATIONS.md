@@ -20,6 +20,9 @@ This document records all **empirically verified Samsung firmware, protocol, and
 
 ### 1.2 Native REST / WS / UPnP Interfaces (`:8001`, `:8002`, `:9197`)
 - **Same-Subnet Origin Enforcement:** `:8001/api/v2/applications/*` and UPnP `:9197` return `HTTP 401` to cross-subnet clients (e.g. another VLAN), working only from TV loopback (`127.0.0.1`) or same-subnet Home Assistant.
+- **UPnP `AVTransport:1` (`:9197`) Media / TTS Casting Constraints:**
+  - Samsung Tizen's built-in DLNA renderer pulls media URLs directly from the TV over LAN and **rejects self-signed HTTPS URLs**. Ensure Home Assistant's internal URL (`Settings → System → Network → Local network`) is reachable from the TV over plain HTTP (e.g. `http://<HA_IP>:8123`).
+  - Casting audio, video, or TTS switches the TV screen to Samsung's native Media Player overlay. When called with `announce=True` (such as Home Assistant TTS announcements), `samsung_tizen_local` monitors `GetTransportInfo` and automatically restores the previous foreground app (when the On-TV Agent is paired) or HDMI/TV input once the clip finishes.
 - **Apps2Samsung SDB Relay (`:26201`):** `apps2samsung-cli` v3.3.1 install progress stream pauses around `installing[15..55]` over `:26201` on Tizen `5.0` even after `wascmd` finishes installing the `.wgt`. Also, the relay should stay disabled (`Connect from Apps2Samsung = OFF`) outside package installs.
 
 ### 1.3 On-TV `<tizen:service>` Runtime (`lwnode` Node `v4.4.3` & Chromium `M63`)
