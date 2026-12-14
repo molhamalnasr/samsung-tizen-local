@@ -5,7 +5,7 @@
       "id": "samsung-tizen-local-agent",
       "displayName": "Samsung Tizen Local Agent",
       "description": "Authenticated on-TV background service enabling instant foreground app telemetry, launch/kill RPC, and 60s Pair Mode for Home Assistant.",
-      "category": "home",
+      "category": "tools",
       "packageId": "stlAgent01",
       "appId": "stlAgent01.SamsungTizenLocalAgent",
       "version": "0.2.5",

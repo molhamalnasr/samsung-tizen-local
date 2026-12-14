@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/molhamalnasr/samsung-tizen-local/actions/workflows/ci.yml/badge.svg)](https://github.com/molhamalnasr/samsung-tizen-local/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/molhamalnasr/samsung-tizen-local)](https://github.com/molhamalnasr/samsung-tizen-local/releases/latest)
-[![HACS: Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
+[![HACS: Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
 100% local, cloud-free control and sub-second state telemetry for **Samsung Tizen TVs** and **Q-Series Soundbars** in Home Assistant. Pairs Samsung's native local protocols (`:1515`/`:1516` IP Control, `:8002` Remote WS, Wake-on-LAN) with an authenticated on-TV service agent so you get exact volume, HDMI inputs, TV/soundbar settings, and instant running-app tracking without SmartThings Cloud or open debug bridges.
@@ -80,7 +80,7 @@ Configure these options on your TV before setup (exact menu names vary by Tizen 
 ### 2. Apps2Samsung & Developer Mode *(for the On-TV Agent)*
 Installing the companion on-TV agent (`tv-agent`) requires **[Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)** (no Tizen Studio installation needed):
 
-1. Install **Apps2Samsung TV-Store** on your TV and **`apps2samsung-cli` (v3.3.1+)** on your computer from the official [Apps2Samsung repository](https://github.com/Apps2Samsung/Apps2Samsung).
+1. Install **Apps2Samsung TV-Store** (armed with a Samsung **Partner** certificate) on your TV from the official [Apps2Samsung repository](https://github.com/Apps2Samsung/Apps2Samsung).
 2. Enable **Developer Mode** on your TV (**Apps → Developer Mode = On**), keep **Host PC IP** set to `127.0.0.1`, and perform a **cold reboot** (hold the TV remote **Power** button for ~5 seconds until the Samsung logo appears).
 
 ### 3. Linked Q-Series Soundbar *(Optional)*
@@ -96,40 +96,36 @@ If you want local Soundbar and Q-Symphony control:
 > [!IMPORTANT]
 > Keep your TV remote in hand during installation and initial pairing to accept on-screen prompts.
 
-1. On the TV, open **Apps2Samsung TV-Store** and temporarily turn on **"Connect from Apps2Samsung"**.
-2. Install the **generic (secret-free)** `samsung-tizen-local-agent.wgt`:
-   - **Recommended:** Download `samsung-tizen-local-agent.wgt` from [GitHub Releases](https://github.com/molhamalnasr/samsung-tizen-local/releases/latest) (or install directly from Apps2Samsung TV-Store once published), then sideload via `apps2samsung-cli`:
-     ```zsh
-     apps2samsung-cli install ./samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
-     ```
-   - **Or build locally from source:**
-     ```zsh
-     python3 scripts/build_wgt.py --generic --boot-attrs
-     apps2samsung-cli install ./dist/samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
-     ```
+1. **Option A — Apps2Samsung TV-Store (Recommended):**
+   - Open **Apps2Samsung TV-Store** on your TV, browse **Tools & system** (or search for **Samsung Tizen Local Agent**), and install it directly — TV-Store automatically signs it with your Partner certificate.
    <details>
-   <summary>Advanced: Pre-locking Home Assistant IP &amp; token at build time</summary>
+   <summary>Option B: Sideload from GitHub Releases or build from source via <code>apps2samsung-cli</code></summary>
 
-   If you prefer pre-baking your HA IP (`192.168.1.50`) and generating `tv-agent/config.local.json` ahead of time instead of using 60s Pair Mode on the TV UI:
-   ```zsh
-   python3 scripts/build_wgt.py --boot-attrs --allow-ip 192.168.1.50
-   apps2samsung-cli install ./dist/samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
-   ```
-   Copy the generated 64-character `token` from `tv-agent/config.local.json` (created automatically by `build_wgt.py`).
+   1. On the TV, open **Apps2Samsung TV-Store** and temporarily turn on **"Connect from Apps2Samsung"**.
+   2. Download `samsung-tizen-local-agent.wgt` from [GitHub Releases](https://github.com/molhamalnasr/samsung-tizen-local/releases/latest) and sideload via `apps2samsung-cli`:
+      ```zsh
+      apps2samsung-cli install ./samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
+      ```
+      Or build locally from source:
+      ```zsh
+      python3 scripts/build_wgt.py --generic --boot-attrs
+      apps2samsung-cli install ./dist/samsung-tizen-local-agent.wgt --partner --tv <TV_IP> --yes
+      ```
+      *(To pre-bake a Home Assistant IP & token at build time instead of using 60s Pair Mode: `python3 scripts/build_wgt.py --boot-attrs --allow-ip 192.168.1.50` and copy the generated token from `tv-agent/config.local.json`.)*
+   3. **Turn off "Connect from Apps2Samsung"** inside Apps2Samsung TV-Store once installation completes.
 
    </details>
-3. **Turn off "Connect from Apps2Samsung"** inside Apps2Samsung TV-Store once installation completes.
-4. Perform a **cold reboot** of the TV (hold the remote **Power** button for ~5 seconds until the Samsung logo appears) so Tizen clears any old service process, loads the newly installed configuration, and activates `on-boot="true"` auto-start.
-5. Open **Samsung Tizen Local Agent** once on the TV (confirm it shows `READY TO PAIR`) — keep the TV remote handy so you can activate **60s Pair Mode** during Step 3 below.
+2. Perform a **cold reboot** of the TV (hold the remote **Power** button for ~5 seconds until the Samsung logo appears) so Tizen clears any old service process, loads the newly installed configuration, and activates `on-boot="true"` auto-start.
+3. Open **Samsung Tizen Local Agent** once on the TV (confirm it shows `READY TO PAIR`) — keep the TV remote handy so you can activate **60s Pair Mode** during Step 3 below.
 
 ### 2. Install the Home Assistant Integration
 
-#### Option A: HACS (Recommended)
+#### Option A: Home Assistant Marketplace / HACS (Recommended)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=molhamalnasr&repository=samsung-tizen-local&category=integration)
 
-1. Click the badge above (or in Home Assistant go to **HACS → Integrations → ⋮ → Custom repositories** and add `https://github.com/molhamalnasr/samsung-tizen-local` with category **Integration**).
-2. Search for **Samsung Tizen Local** in HACS and click **Download**.
+1. Click the badge above, or in Home Assistant open **Settings → Marketplace** *(or **HACS → Integrations**)* and search for **Samsung Tizen Local**.
+2. Click **Install / Download**.
 3. Restart Home Assistant.
 
 <details>
