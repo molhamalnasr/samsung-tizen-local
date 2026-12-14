@@ -62,14 +62,47 @@
             font-weight: 700;
             padding: 12px 26px;
             border-radius: 10px;
-            border: 2px solid #41BDF5;
+            border: 3px solid #30363d;
             background: #1f6feb;
             color: #ffffff;
             cursor: pointer;
+            opacity: 0.72;
+        }
+        .pair-btn.focused {
+            border-color: #ffffff;
+            box-shadow: 0 0 0 3px #41BDF5;
+            opacity: 1;
         }
         .pair-btn.active {
             background: #6e7681;
             border-color: #c9d1d9;
+        }
+        .actions {
+            display: flex;
+            align-items: center;
+        }
+        .unpair-btn {
+            display: none;
+            margin-left: 16px;
+            font-size: 22px;
+            font-weight: 700;
+            padding: 12px 24px;
+            border-radius: 10px;
+            border: 3px solid #6e2b2b;
+            background: #491a1e;
+            color: #ffb4ae;
+            cursor: pointer;
+            opacity: 0.72;
+        }
+        .unpair-btn.visible {
+            display: inline-block;
+        }
+        .unpair-btn.focused {
+            background: #da3633;
+            border-color: #ffffff;
+            box-shadow: 0 0 0 3px #f85149;
+            color: #ffffff;
+            opacity: 1;
         }
         .pair-box {
             display: none;
@@ -140,7 +173,10 @@
         <div class="subtitle">Local Home Assistant Telemetry &amp; App Lifecycle Service</div>
         <div class="top-bar">
             <div id="status-badge" class="badge">STARTING SERVICE...</div>
-            <button id="pair-btn" class="pair-btn" type="button">Pair Home Assistant (60s) [OK]</button>
+            <div class="actions">
+                <button id="pair-btn" class="pair-btn focused" type="button">Pair Home Assistant (60s)</button>
+                <button id="unpair-btn" class="unpair-btn" type="button">Unpair</button>
+            </div>
         </div>
         <div id="pair-box" class="pair-box">
             <div class="pair-meta">Enter this 6-digit pairing code in Home Assistant (expires in <span id="pair-ttl">60</span>s):</div>
@@ -166,6 +202,7 @@
     var detailsBox = document.getElementById("details-box");
     var hintText = document.getElementById("hint-text");
     var pairBtn = document.getElementById("pair-btn");
+    var unpairBtn = document.getElementById("unpair-btn");
     var pairBox = document.getElementById("pair-box");
     var pairCodeEl = document.getElementById("pair-code");
     var pairTtlEl = document.getElementById("pair-ttl");
@@ -174,9 +211,11 @@
     var autoHideRemaining = 5;
     var autoHideCancelled = false;
     var pairPollTimer = null;
+    var livePollTimer = null;
     var serviceReady = false;
     var wasPairingActive = false;
     var isCurrentlyPaired = false;
+    var focusedAction = "pair";
     var launchDeadline = Date.now() + 30000;
 
     function setText(id, txt) {
@@ -204,7 +243,36 @@
     function updateScrollHint() {
         var maxScroll = Math.max(0, detailsBox.scrollHeight - detailsBox.clientHeight);
         var pct = maxScroll > 0 ? Math.round((detailsBox.scrollTop / maxScroll) * 100) : 100;
-        hintText.textContent = "Scroll: " + pct + "% | OK: Pair Home Assistant (60s), Up/Down: Scroll, 0/Red: Refresh, Back: Hide.";
+        var navHint = isCurrentlyPaired && !wasPairingActive
+            ? "Left/Right: Select Pair or Unpair, OK: Activate"
+            : "OK: Pair Home Assistant (60s)";
+        hintText.textContent = "Scroll: " + pct + "% | " + navHint + ", Up/Down: Scroll, Back: Hide.";
+    }
+
+    function renderButtonFocus() {
+        var canUnpair = isCurrentlyPaired && !wasPairingActive;
+        if (!canUnpair) {
+            focusedAction = "pair";
+        }
+        var pairCls = "pair-btn";
+        if (wasPairingActive) pairCls += " active";
+        if (focusedAction === "pair") pairCls += " focused";
+        pairBtn.className = pairCls;
+        if (unpairBtn) {
+            var unpairCls = "unpair-btn";
+            if (canUnpair) unpairCls += " visible";
+            if (canUnpair && focusedAction === "unpair") unpairCls += " focused";
+            unpairBtn.className = unpairCls;
+        }
+    }
+
+    function startLivePolling() {
+        if (livePollTimer) return;
+        livePollTimer = setInterval(function () {
+            if (!document.hidden && !wasPairingActive) {
+                pollStatus();
+            }
+        }, 2000);
     }
 
     function cancelAutoHide() {
@@ -267,24 +335,24 @@
             pairBox.className = "pair-box visible";
             pairCodeEl.textContent = formatPairCode(pairing.code);
             pairTtlEl.textContent = String(pairing.expires_in_s || 0);
-            pairBtn.textContent = "Cancel Pair Mode [OK]";
-            pairBtn.className = "pair-btn active";
+            pairBtn.textContent = "Cancel Pair Mode";
+            renderButtonFocus();
             if (!pairPollTimer) {
                 pairPollTimer = setInterval(function () { pollStatus(); }, 1000);
             }
         } else {
             pairBox.className = "pair-box";
-            pairBtn.textContent = "Pair Home Assistant (60s) [OK]";
-            pairBtn.className = "pair-btn";
+            pairBtn.textContent = "Pair Home Assistant (60s)";
             stopPairPolling();
             if (wasPairingActive && isCurrentlyPaired) {
                 wasPairingActive = false;
                 statusBadge.textContent = "PAIRED WITH " + ((data.allowed_ips || [])[0] || "HOME ASSISTANT");
                 statusBadge.className = "badge ok";
-                hintText.textContent = "Home Assistant paired! Press OK to pair another controller, or Back/Exit to hide.";
+                hintText.textContent = "Home Assistant paired! Left/Right + OK to Pair or Unpair, or Back/Exit to hide.";
             } else {
                 wasPairingActive = false;
             }
+            renderButtonFocus();
         }
     }
 
@@ -308,6 +376,7 @@
         setText("val-ws", String(data.ws_clients || 0));
         setText("val-apps", String(data.running_app_count || 0));
         detailsBox.textContent = JSON.stringify(data, null, 2);
+        startLivePolling();
         startAutoHide();
     }
 
@@ -341,13 +410,53 @@
         });
     }
 
-    if (pairBtn) {
-        pairBtn.addEventListener("click", togglePairMode);
+    function unpairAgent() {
+        if (!isCurrentlyPaired) return;
+        cancelAutoHide();
+        requestJson("POST", "http://127.0.0.1:8765/local-pair/unpair", function () {
+            wasPairingActive = false;
+            pollStatus();
+        }, function (msg) {
+            hintText.textContent = "Unpair request failed: " + msg;
+        });
     }
+
+    if (pairBtn) {
+        pairBtn.addEventListener("click", function () {
+            focusedAction = "pair";
+            renderButtonFocus();
+            togglePairMode();
+        });
+    }
+    if (unpairBtn) {
+        unpairBtn.addEventListener("click", function () {
+            focusedAction = "unpair";
+            renderButtonFocus();
+            unpairAgent();
+        });
+    }
+
+    document.addEventListener("visibilitychange", function () {
+        if (!document.hidden && serviceReady) {
+            pollStatus();
+        }
+    });
 
     document.addEventListener("keydown", function (ev) {
         cancelAutoHide();
-        if (ev.keyCode === 38) {
+        if (ev.keyCode === 37) {
+            ev.preventDefault();
+            focusedAction = "pair";
+            renderButtonFocus();
+            updateScrollHint();
+        } else if (ev.keyCode === 39) {
+            ev.preventDefault();
+            if (isCurrentlyPaired && !wasPairingActive) {
+                focusedAction = "unpair";
+                renderButtonFocus();
+                updateScrollHint();
+            }
+        } else if (ev.keyCode === 38) {
             ev.preventDefault();
             detailsBox.scrollTop = Math.max(0, detailsBox.scrollTop - 120);
             updateScrollHint();
@@ -365,7 +474,14 @@
             updateScrollHint();
         } else if (ev.keyCode === 13) {
             ev.preventDefault();
-            togglePairMode();
+            if (focusedAction === "unpair" && isCurrentlyPaired && !wasPairingActive) {
+                unpairAgent();
+            } else {
+                togglePairMode();
+            }
+        } else if (ev.keyCode === 85) {
+            ev.preventDefault();
+            unpairAgent();
         } else if (ev.keyCode === 403 || ev.keyCode === 48) {
             pollStatus();
         } else if (ev.keyCode === 10009 || ev.keyCode === 27 || ev.keyCode === 10182) {

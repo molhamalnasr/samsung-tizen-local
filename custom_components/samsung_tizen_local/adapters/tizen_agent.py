@@ -165,6 +165,26 @@ class TizenAgentClient:
     async def async_get_state(self) -> dict[str, Any]:
         return await self._http_get_json("/state")
 
+    async def async_unpair(self, *, timeout: float = 3.0) -> bool:
+        """Ask the On-TV Agent to clear its stored pairing and return to loopback-only mode."""
+        session = await self._get_session()
+        url = f"http://{self._host}:{self._port}/unpair"
+        try:
+            async with session.post(
+                url,
+                headers=self._headers(),
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status == 401:
+                    raise TizenAgentAuthError("Invalid Bearer token for On-TV Agent")
+                if resp.status >= 400:
+                    raise TizenAgentError(f"HTTP {resp.status} from {url}")
+                return True
+        except TizenAgentError:
+            raise
+        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+            raise TizenAgentError(f"Agent HTTP POST /unpair failed: {exc}") from exc
+
     async def async_start(self) -> None:
         if self._task is not None and not self._task.done():
             return
