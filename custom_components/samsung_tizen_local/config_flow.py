@@ -10,6 +10,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
 from .adapters.ip_control import IPControlError, SamsungIPControlClient
 from .adapters.rest_info import SamsungRestInfoClient
@@ -37,6 +38,7 @@ from .const import (
     CONF_SOUNDBAR_NAME,
     CONF_SOUNDBAR_PORT,
     CONF_SOUNDBAR_TOKEN,
+    CONF_UNLINK_AGENT,
     CONF_WS_PORT,
     CONF_WS_TOKEN,
     DEFAULT_AGENT_PORT,
@@ -245,14 +247,25 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._data.update(sb_data)
                 return self.async_create_entry(title=self._data[CONF_NAME], data=self._data)
 
-        suggested_sb = await self._async_suggest_soundbar_host()
+        suggested_sb = (
+            await self._async_suggest_soundbar_host()
+            if user_input is None
+            else (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
+        )
+        sb_host_key = (
+            vol.Optional(CONF_SOUNDBAR_HOST, description={"suggested_value": suggested_sb})
+            if suggested_sb
+            else vol.Optional(CONF_SOUNDBAR_HOST)
+        )
         schema = vol.Schema(
             {
                 vol.Optional(CONF_AGENT_PORT, default=DEFAULT_AGENT_PORT): int,
-                vol.Optional(CONF_AGENT_PAIR_CODE, default=""): str,
-                vol.Optional(CONF_AGENT_TOKEN, default=""): str,
+                vol.Optional(CONF_AGENT_PAIR_CODE): str,
+                vol.Optional(CONF_AGENT_TOKEN): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
                 vol.Optional(CONF_KICKSTART_AGENT, default=True): bool,
-                vol.Optional(CONF_SOUNDBAR_HOST, default=suggested_sb): str,
+                sb_host_key: str,
                 vol.Optional(CONF_SOUNDBAR_PORT, default=DEFAULT_SOUNDBAR_PORT): int,
             }
         )
@@ -262,11 +275,13 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Allow updating host, agent port/token/pair code, kick-start, or linked soundbar."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
+        existing_agent_token = str(entry.data.get(CONF_AGENT_TOKEN, "") or "").strip()
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             port = int(user_input.get(CONF_AGENT_PORT) or DEFAULT_AGENT_PORT)
             pair_code = (user_input.get(CONF_AGENT_PAIR_CODE) or "").strip()
             token = (user_input.get(CONF_AGENT_TOKEN) or "").strip()
+            unlink_agent = bool(user_input.get(CONF_UNLINK_AGENT, False))
             kickstart = bool(user_input.get(CONF_KICKSTART_AGENT, True))
             sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
             sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
@@ -289,7 +304,7 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 sb_updates = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
 
             resolved_token = ""
-            if not errors:
+            if not errors and not unlink_agent and (pair_code or token):
                 resolved_token = await self._async_resolve_agent_token(
                     host=host,
                     port=port,
@@ -303,10 +318,12 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 new_data[CONF_HOST] = host
                 new_data[CONF_AGENT_PORT] = port
                 new_data[CONF_KICKSTART_AGENT] = kickstart
-                if resolved_token:
-                    new_data[CONF_AGENT_TOKEN] = resolved_token
-                else:
+                if unlink_agent:
                     new_data.pop(CONF_AGENT_TOKEN, None)
+                elif resolved_token:
+                    new_data[CONF_AGENT_TOKEN] = resolved_token
+                elif existing_agent_token:
+                    new_data[CONF_AGENT_TOKEN] = existing_agent_token
                 if sb_host:
                     if sb_updates:
                         new_data.update(sb_updates)
@@ -319,34 +336,44 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_SOUNDBAR_TOKEN,
                     ):
                         new_data.pop(key, None)
-                return self.async_update_reload_and_abort(entry, data_updates=new_data)
+                return self.async_update_reload_and_abort(entry, data=new_data)
 
-        existing_sb = str(entry.data.get(CONF_SOUNDBAR_HOST, "") or "")
-        suggested_sb = existing_sb or await self._async_suggest_soundbar_host()
-        schema = vol.Schema(
+        existing_sb = str(entry.data.get(CONF_SOUNDBAR_HOST, "") or "").strip()
+        suggested_sb = (
+            (existing_sb or await self._async_suggest_soundbar_host())
+            if user_input is None
+            else (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
+        )
+        sb_host_key = (
+            vol.Optional(CONF_SOUNDBAR_HOST, description={"suggested_value": suggested_sb})
+            if suggested_sb
+            else vol.Optional(CONF_SOUNDBAR_HOST)
+        )
+        schema_fields: dict[Any, Any] = {
+            vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
+            vol.Optional(
+                CONF_AGENT_PORT,
+                default=entry.data.get(CONF_AGENT_PORT, DEFAULT_AGENT_PORT),
+            ): int,
+            vol.Optional(CONF_AGENT_PAIR_CODE): str,
+            vol.Optional(CONF_AGENT_TOKEN): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
+        }
+        if existing_agent_token:
+            schema_fields[vol.Optional(CONF_UNLINK_AGENT, default=False)] = bool
+        schema_fields.update(
             {
-                vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
-                vol.Optional(
-                    CONF_AGENT_PORT,
-                    default=entry.data.get(CONF_AGENT_PORT, DEFAULT_AGENT_PORT),
-                ): int,
-                vol.Optional(CONF_AGENT_PAIR_CODE, default=""): str,
-                vol.Optional(
-                    CONF_AGENT_TOKEN,
-                    default=entry.data.get(CONF_AGENT_TOKEN, ""),
-                ): str,
                 vol.Optional(
                     CONF_KICKSTART_AGENT,
                     default=entry.data.get(CONF_KICKSTART_AGENT, True),
                 ): bool,
-                vol.Optional(
-                    CONF_SOUNDBAR_HOST,
-                    default=suggested_sb,
-                ): str,
+                sb_host_key: str,
                 vol.Optional(
                     CONF_SOUNDBAR_PORT,
                     default=entry.data.get(CONF_SOUNDBAR_PORT, DEFAULT_SOUNDBAR_PORT),
                 ): int,
             }
         )
+        schema = vol.Schema(schema_fields)
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)

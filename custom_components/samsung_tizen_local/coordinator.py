@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -571,6 +572,16 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
 
     # -- Unified Command Routing ---------------------------------------------
 
+    async def _async_ws_send_key(self, key: str) -> None:
+        """Send a remote key over WS (:8002) and surface a safe HomeAssistantError on failure."""
+        try:
+            await self.ws_remote.async_send_key(key)
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not send remote command to {self.tv_name} ({self.host}). "
+                "Verify the TV is reachable and remote access is allowed."
+            ) from None
+
     async def async_power_on(self) -> None:
         if self.mac:
             await async_send_wol(self.mac)
@@ -593,7 +604,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 return
             except IPControlError:
                 pass
-        await self.ws_remote.async_send_key("KEY_POWER")
+        await self._async_ws_send_key("KEY_POWER")
         await self.async_request_refresh()
 
     async def async_set_volume(self, level_0_to_100: int) -> None:
@@ -656,7 +667,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 return
             except IPControlError:
                 pass
-        await self.ws_remote.async_send_key("KEY_VOLUP")
+        await self._async_ws_send_key("KEY_VOLUP")
 
     async def async_volume_down(self) -> None:
         if self.ip_control is not None:
@@ -665,7 +676,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 return
             except IPControlError:
                 pass
-        await self.ws_remote.async_send_key("KEY_VOLDOWN")
+        await self._async_ws_send_key("KEY_VOLDOWN")
 
     async def async_set_mute(self, mute: bool) -> None:
         if self._can_delegate_volume_to_soundbar() and self._is_external_audio_active():
@@ -689,7 +700,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 return
             except UpnpVolumeError:
                 pass
-        await self.ws_remote.async_send_key("KEY_MUTE")
+        await self._async_ws_send_key("KEY_MUTE")
 
     async def async_select_source(self, source: str) -> None:
         # 1. Check installed apps by name or exact app_id
@@ -716,7 +727,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                         self.capabilities.ip_control_input_source = False
                 except IPControlError:
                     pass
-            await self.ws_remote.async_send_key(HDMI_KEY_FALLBACK[normalized])
+            await self._async_ws_send_key(HDMI_KEY_FALLBACK[normalized])
             return
 
         # 3. Assume explicit app_id
@@ -744,9 +755,15 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             await self.ws_remote.async_send_key(key)
         except WSRemoteError:
             if self.ip_control is not None:
-                await self.ip_control.async_send_key(key)
-            else:
-                raise
+                try:
+                    await self.ip_control.async_send_key(key)
+                    return
+                except IPControlError:
+                    pass
+            raise HomeAssistantError(
+                f"Could not send remote command to {self.tv_name} ({self.host}). "
+                "Verify the TV is reachable and remote access is allowed."
+            ) from None
 
     async def async_set_audio_output(self, option: str) -> None:
         """Switch TV audio output between Internal, Optical, or an external speaker."""

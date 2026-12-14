@@ -82,8 +82,10 @@ class SamsungWSRemoteClient:
                     if msg.get("event") == "ms.channel.connect":
                         return self._token
                 return None
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-            raise WSRemoteError(f"WS pairing failed: {exc}") from exc
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise WSRemoteError(
+                f"WebSocket remote pairing failed for {self._host}:{self._port}"
+            ) from None
         finally:
             if own_session:
                 await session.close()
@@ -103,8 +105,10 @@ class SamsungWSRemoteClient:
                     if isinstance(data, dict) and isinstance(data.get("token"), str):
                         self._token = data["token"]
                 await ws.send_json(payload)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-            raise WSRemoteError(f"WS command failed: {exc}") from exc
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise WSRemoteError(
+                f"WebSocket remote command failed for {self._host}:{self._port}"
+            ) from None
         finally:
             if own_session:
                 await session.close()
