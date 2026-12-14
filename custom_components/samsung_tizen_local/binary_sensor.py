@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -48,6 +50,18 @@ class DaemonConnectedBinarySensor(CoordinatorEntity[SamsungTizenCoordinator], Bi
     @property
     def is_on(self) -> bool:
         return self.coordinator.tv_state.daemon_connected
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        if self.coordinator.agent_client is None:
+            return {
+                "pairing_status": "unpaired",
+                "hint": (
+                    "Pair the On-TV Agent via Reconfigure (60s TV Pair Mode) to enable "
+                    "instant foreground app telemetry and kill_app."
+                ),
+            }
+        return {"pairing_status": "paired"}
 
 
 class IpControlConnectedBinarySensor(

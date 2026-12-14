@@ -53,6 +53,7 @@ class ForegroundAppSensor(CoordinatorEntity[SamsungTizenCoordinator], SensorEnti
     def extra_state_attributes(self) -> dict[str, Any]:
         fg = self.coordinator.tv_state.foreground_app
         return {
+            "agent_paired": self.coordinator.agent_client is not None,
             "app_id": fg.app_id if fg else None,
             "package_id": fg.package_id if fg else None,
             "running_apps": [app.app_id for app in self.coordinator.tv_state.running_apps],

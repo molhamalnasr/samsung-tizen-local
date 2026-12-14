@@ -386,5 +386,18 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ): int,
             }
         )
+        agent_status = (
+            "Paired (leave pairing code and token empty to keep the current token)."
+            if existing_agent_token
+            else (
+                "Not paired — open Samsung Tizen Local Agent on your TV and use 60s Pair Mode "
+                "for instant foreground app telemetry, filtered app list, and kill_app."
+            )
+        )
         schema = vol.Schema(schema_fields)
-        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"agent_status": agent_status},
+        )

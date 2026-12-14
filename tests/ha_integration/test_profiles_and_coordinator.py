@@ -151,11 +151,20 @@ async def test_coordinator_merging_fallback_and_entities() -> None:
     assert mp.app_name == "TizenTube"
     assert mp.app_id == "xvvl3S1TT1.TizenTubeStandalone"
     assert b_daemon.is_on is True
+    assert b_daemon.extra_state_attributes == {"pairing_status": "paired"}
     assert b_ipc.is_on is True
     assert s_app.native_value == "TizenTube"
+    assert s_app.extra_state_attributes["agent_paired"] is True
     assert s_in.native_value == "HDMI1"
     assert s_prof.native_value == "tizen_5_2019"
     assert rem.is_on is True
+
+    # When agent is unpaired, diagnostic attributes distinguish unpaired from offline
+    coord.agent_client = None
+    assert b_daemon.extra_state_attributes["pairing_status"] == "unpaired"
+    assert "Reconfigure" in b_daemon.extra_state_attributes["hint"]
+    assert s_app.extra_state_attributes["agent_paired"] is False
+    coord.agent_client = agent_mock
 
     # Volume set routes via UPnP fallback because directVolumeControl was permanently unsupported
     await mp.async_set_volume_level(0.35)

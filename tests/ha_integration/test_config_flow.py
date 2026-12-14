@@ -333,3 +333,11 @@ async def test_agent_and_reconfigure_forms_use_password_selector_and_suggested_v
         if callable(unlink_marker.default)
         else unlink_marker.default is False
     )
+    assert reconf_form["description_placeholders"]["agent_status"].startswith("Paired")
+
+    # Reconfigure step when unpaired exposes clear non-intrusive guidance
+    unpaired_entry = ConfigEntry(entry_id="tv_entry", data={CONF_HOST: "192.168.1.100"})
+    unpaired_flow = _make_flow(unpaired_entry)
+    unpaired_flow._async_suggest_soundbar_host = AsyncMock(return_value="")  # type: ignore[method-assign]
+    unpaired_form: dict[str, Any] = await unpaired_flow.async_step_reconfigure()
+    assert unpaired_form["description_placeholders"]["agent_status"].startswith("Not paired")

@@ -39,7 +39,7 @@
       },
       "reconfigure": {
         "title": "Reconfigure Samsung Tizen Local",
-        "description": "Update the TV IP, pair or rotate the On-TV Agent token with a 6-digit code, or link a local Samsung Soundbar (:1516).",
+        "description": "On-TV Agent status: {agent_status}\n\nUpdate the TV IP, pair or rotate the On-TV Agent token with a 6-digit code, or link a local Samsung Soundbar (:1516).",
         "data": {
           "host": "TV IP Address",
           "agent_port": "Agent Port",
