@@ -59,6 +59,15 @@ def _install_homeassistant_stubs() -> None:
     core_mod.ServiceCall = ServiceCall
     sys.modules["homeassistant.core"] = core_mod
 
+    # exceptions
+    exc_mod = types.ModuleType("homeassistant.exceptions")
+
+    class HomeAssistantError(Exception):
+        pass
+
+    exc_mod.HomeAssistantError = HomeAssistantError
+    sys.modules["homeassistant.exceptions"] = exc_mod
+
     # config_entries
     ce_mod = types.ModuleType("homeassistant.config_entries")
 
@@ -100,6 +109,25 @@ def _install_homeassistant_stubs() -> None:
     aiohttp_mod = types.ModuleType("homeassistant.helpers.aiohttp_client")
     aiohttp_mod.async_get_clientsession = lambda hass: None
     sys.modules["homeassistant.helpers.aiohttp_client"] = aiohttp_mod
+
+    selector_mod = types.ModuleType("homeassistant.helpers.selector")
+
+    class TextSelectorType(StrEnum):
+        TEXT = "text"
+        PASSWORD = "password"
+
+    class TextSelectorConfig(dict):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+
+    class TextSelector:
+        def __init__(self, config: TextSelectorConfig | None = None) -> None:
+            self.config = config or TextSelectorConfig()
+
+    selector_mod.TextSelectorType = TextSelectorType
+    selector_mod.TextSelectorConfig = TextSelectorConfig
+    selector_mod.TextSelector = TextSelector
+    sys.modules["homeassistant.helpers.selector"] = selector_mod
 
     cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
     cv_mod.string = str
@@ -231,9 +259,38 @@ def _install_homeassistant_stubs() -> None:
     # voluptuous stub if missing
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")
-        vol_mod.Schema = lambda x: x
-        vol_mod.Required = lambda k, default=None: k
-        vol_mod.Optional = lambda k, default=None: k
+
+        class _Marker:
+            def __init__(
+                self,
+                schema: Any,
+                default: Any = ...,
+                description: dict[str, Any] | None = None,
+            ) -> None:
+                self.schema = schema
+                self.default = default
+                self.description = description
+
+            def __hash__(self) -> int:
+                return hash((type(self), self.schema))
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, type(self)) and self.schema == other.schema
+
+        class _Required(_Marker):
+            pass
+
+        class _Optional(_Marker):
+            pass
+
+        class _Schema:
+            def __init__(self, schema: dict[Any, Any]) -> None:
+                self.schema = schema
+
+        vol_mod.UNDEFINED = ...
+        vol_mod.Schema = _Schema
+        vol_mod.Required = _Required
+        vol_mod.Optional = _Optional
         sys.modules["voluptuous"] = vol_mod
 
 

@@ -44,7 +44,8 @@
           "host": "TV IP Address",
           "agent_port": "Agent Port",
           "agent_pair_code": "6-Digit TV Pairing Code (optional)",
-          "agent_token": "Agent Bearer Token (optional)",
+          "agent_token": "Agent Bearer Token (optional, leave empty to keep current)",
+          "unlink_agent": "Unlink On-TV Agent (remove stored token)",
           "kickstart_agent": "Auto-launch agent via :8001 if disconnected while TV is ON",
           "soundbar_host": "Linked Samsung Soundbar IP (optional, :1516)",
           "soundbar_port": "Soundbar IP Control Port"
@@ -62,7 +63,8 @@
       "soundbar_unreachable": "Could not pair with the Samsung Soundbar on port 1516. Ensure IP Control is enabled in SmartThings."
     },
     "abort": {
-      "already_configured": "This Samsung TV is already configured."
+      "already_configured": "This Samsung TV is already configured.",
+      "reconfigure_successful": "Reconfiguration was successful."
     }
   }
 }
