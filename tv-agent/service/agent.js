@@ -332,6 +332,18 @@ function createAgent(options) {
         return getPairingPublicStatus();
     }
 
+    function resetPairing() {
+        clearPairing();
+        cfg.token = generateTokenHex();
+        cfg.allowed_ips = ["127.0.0.1"];
+        cfg.source = "tv_ui";
+        cfg.paired = false;
+        persistConfig(dataPaths, cfg);
+        if (wsHandler) {
+            wsHandler.closeAll();
+        }
+    }
+
     if (!cfgErr) {
         watcher = watcherLib.createWatcher({
             tizenApi: opts.tizenApi,
@@ -500,6 +512,11 @@ function createAgent(options) {
                     sendJson(res, 200, { ok: true });
                     return;
                 }
+                if (pathOnly === "/local-pair/unpair" && req.method === "POST") {
+                    resetPairing();
+                    sendJson(res, 200, { ok: true, paired: false });
+                    return;
+                }
             }
 
             if (pathOnly === "/pair" && req.method === "POST") {
@@ -577,6 +594,12 @@ function createAgent(options) {
                     req.socket.destroy();
                 }
             });
+
+            if (pathOnly === "/unpair" && req.method === "POST") {
+                resetPairing();
+                sendJson(res, 200, { ok: true, paired: false });
+                return;
+            }
 
             if (req.method !== "GET") {
                 sendJson(res, 405, { ok: false, error: "Method not allowed" });

@@ -314,6 +314,17 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
 
             if not errors:
+                if unlink_agent and existing_agent_token:
+                    existing_agent_host = str(entry.data.get(CONF_HOST) or host).strip()
+                    existing_agent_port = int(entry.data.get(CONF_AGENT_PORT) or port)
+                    agent = TizenAgentClient(
+                        existing_agent_host,
+                        port=existing_agent_port,
+                        token=existing_agent_token,
+                        session=async_get_clientsession(self.hass),
+                    )
+                    with contextlib.suppress(TizenAgentError):
+                        await agent.async_unpair(timeout=2.5)
                 new_data = dict(entry.data)
                 new_data[CONF_HOST] = host
                 new_data[CONF_AGENT_PORT] = port

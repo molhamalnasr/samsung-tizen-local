@@ -16,6 +16,7 @@
   - `GET /local-status`: Returns runtime status, `paired` boolean, active `pairing` window state/countdown, and masked `token_preview` (`"ab12cd..."`).
   - `POST /local-pair/start`: Starts a 60-second pairing window with a random 6-digit code (`{"ok": true, "code": "482917", "expires_in_s": 60}`).
   - `POST /local-pair/cancel`: Cancels the active pairing window (`{"ok": true}`).
+  - `POST /local-pair/unpair`: Clears stored pairing (`paired: false`, resets `allowed_ips` to `["127.0.0.1"]`, rotates `token`, persists to `apps_rw`, and closes active WS clients) (`{"ok": true, "paired": false}`).
 - **LAN Pairing Handshake (`POST /pair`):**
   - Active **only** during the 60-second window (max 5 failed guesses before auto-cancel). Accepts `{"code": "482917"}`, binds `config.allowed_ips` to `[<client_ip>, "127.0.0.1"]`, rotates `config.token` to a fresh 64-hex-char secret, persists to `/opt/usr/home/owner/apps_rw/<pkg>/data/config.json` (`source: "tv_ui"`, `paired: true`), and returns `200 {"ok": true, "token": "<64-hex>", "allowed_ip": "<client_ip>", "port": 8765}`.
 
@@ -41,6 +42,9 @@
   }
   ```
 - `GET /state` → `200 OK`
+  *(Returns full power/app snapshot below.)*
+- `POST /unpair` → `200 OK` *(requires allowed IP + valid Bearer token)*
+  Clears stored pairing (`paired: false`, resets `allowed_ips` to `["127.0.0.1"]`, rotates `token`, persists to `apps_rw`, and closes active WS clients), returning `{"ok": true, "paired": false}`. Called best-effort by Home Assistant when unlinking the On-TV Agent.
   ```json
   {
     "ok": true,

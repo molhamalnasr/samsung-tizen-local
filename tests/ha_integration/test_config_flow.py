@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import voluptuous as vol
@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.helpers.selector import TextSelector, TextSelectorType
 
+from custom_components.samsung_tizen_local.adapters.tizen_agent import TizenAgentError
 from custom_components.samsung_tizen_local.config_flow import SamsungTizenLocalConfigFlow
 from custom_components.samsung_tizen_local.const import (
     CONF_AGENT_PAIR_CODE,
@@ -92,7 +93,7 @@ async def test_reconfigure_keeps_existing_soundbar_and_agent_when_unchanged() ->
 
 @pytest.mark.asyncio
 async def test_reconfigure_unlinks_soundbar_and_agent_using_full_data_replace() -> None:
-    """Clearing soundbar and checking unlink_agent deletes keys via data= (not data_updates=)."""
+    """Clearing soundbar and checking unlink_agent calls best-effort unpair and deletes keys."""
     entry = ConfigEntry(
         entry_id="tv_entry",
         data={
@@ -111,16 +112,22 @@ async def test_reconfigure_unlinks_soundbar_and_agent_using_full_data_replace() 
     flow._async_probe_and_pair_soundbar = AsyncMock()  # type: ignore[method-assign]
     flow._async_resolve_agent_token = AsyncMock()  # type: ignore[method-assign]
 
-    result: dict[str, Any] = await flow.async_step_reconfigure(
-        {
-            CONF_HOST: "192.168.1.100",
-            CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
-            CONF_UNLINK_AGENT: True,
-            CONF_KICKSTART_AGENT: True,
-            CONF_SOUNDBAR_PORT: DEFAULT_SOUNDBAR_PORT,
-        }
-    )
+    with patch(
+        "custom_components.samsung_tizen_local.config_flow.TizenAgentClient.async_unpair",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as mock_unpair:
+        result: dict[str, Any] = await flow.async_step_reconfigure(
+            {
+                CONF_HOST: "192.168.1.100",
+                CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
+                CONF_UNLINK_AGENT: True,
+                CONF_KICKSTART_AGENT: True,
+                CONF_SOUNDBAR_PORT: DEFAULT_SOUNDBAR_PORT,
+            }
+        )
 
+    mock_unpair.assert_awaited_once()
     flow._async_probe_and_pair_soundbar.assert_not_called()
     flow._async_resolve_agent_token.assert_not_called()
     assert result["type"] == "abort"
@@ -135,6 +142,39 @@ async def test_reconfigure_unlinks_soundbar_and_agent_using_full_data_replace() 
         CONF_SOUNDBAR_TOKEN,
     ):
         assert key not in updated
+
+
+@pytest.mark.asyncio
+async def test_reconfigure_unlink_agent_succeeds_when_tv_is_offline() -> None:
+    """Unlinking the agent in HA still succeeds even if POST /unpair fails (TV offline)."""
+    entry = ConfigEntry(
+        entry_id="tv_entry",
+        data={
+            CONF_HOST: "192.168.1.100",
+            CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
+            CONF_AGENT_TOKEN: "stored_agent_secret",
+        },
+    )
+    flow = _make_flow(entry)
+
+    with patch(
+        "custom_components.samsung_tizen_local.config_flow.TizenAgentClient.async_unpair",
+        new_callable=AsyncMock,
+        side_effect=TizenAgentError("TV powered off"),
+    ) as mock_unpair:
+        result: dict[str, Any] = await flow.async_step_reconfigure(
+            {
+                CONF_HOST: "192.168.1.100",
+                CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
+                CONF_UNLINK_AGENT: True,
+                CONF_KICKSTART_AGENT: True,
+                CONF_SOUNDBAR_PORT: DEFAULT_SOUNDBAR_PORT,
+            }
+        )
+
+    mock_unpair.assert_awaited_once()
+    assert result["type"] == "abort"
+    assert CONF_AGENT_TOKEN not in result["data"]
 
 
 @pytest.mark.asyncio

@@ -229,3 +229,37 @@ async def test_tizen_agent_pair_with_code() -> None:
         assert exc_inactive.value.reason == "pairing_not_active"
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_tizen_agent_unpair() -> None:
+    valid_token = "d" * 64
+    unpaired = {"called": False}
+
+    async def handle_unpair(request: web.Request) -> web.Response:
+        if request.headers.get("Authorization") != f"Bearer {valid_token}":
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        unpaired["called"] = True
+        return web.json_response({"ok": True, "paired": False})
+
+    app = web.Application()
+    app.router.add_post("/unpair", handle_unpair)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    bad_client = TizenAgentClient("127.0.0.1", port=port, token="wrong")
+    good_client = TizenAgentClient("127.0.0.1", port=port, token=valid_token)
+    try:
+        with pytest.raises(TizenAgentAuthError):
+            await bad_client.async_unpair()
+        assert unpaired["called"] is False
+
+        assert await good_client.async_unpair() is True
+        assert unpaired["called"] is True
+    finally:
+        await bad_client.async_stop()
+        await good_client.async_stop()
+        await runner.cleanup()

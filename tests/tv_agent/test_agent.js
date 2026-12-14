@@ -550,9 +550,59 @@ function testPairModeFlow() {
                 })
                 .then(function (r) {
                     assert.strictEqual(JSON.parse(r.body).paired, true);
+                    // Unauthenticated POST /unpair must be rejected (401)
+                    return httpRequest(port, "/unpair", { Authorization: "Bearer wrong" }, "POST", {});
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 401);
+                    // Authenticated POST /unpair clears pairing, rotates token, and resets allowlist
+                    return httpRequest(port, "/unpair", { Authorization: "Bearer " + issuedToken }, "POST", {});
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 200);
+                    assert.strictEqual(JSON.parse(r.body).paired, false);
+                    var afterUnpair = JSON.parse(fs.readFileSync(path.join(dataDir, "config.json"), "utf8"));
+                    assert.strictEqual(afterUnpair.paired, false);
+                    assert.strictEqual(afterUnpair.source, "tv_ui");
+                    assert.deepStrictEqual(afterUnpair.allowed_ips, ["127.0.0.1"]);
+                    assert.notStrictEqual(afterUnpair.token, issuedToken);
+                    // Old Bearer token must immediately be rejected
+                    return httpRequest(port, "/health", { Authorization: "Bearer " + issuedToken });
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 401);
+                    return httpRequest(port, "/local-status", {});
+                })
+                .then(function (r) {
+                    var st = JSON.parse(r.body);
+                    assert.strictEqual(st.paired, false);
+                    assert.deepStrictEqual(st.allowed_ips, ["127.0.0.1"]);
+                    // Re-pair and verify TV UI loopback POST /local-pair/unpair also resets cleanly
+                    return httpRequest(port, "/local-pair/start", {}, "POST", {});
+                })
+                .then(function (r) {
+                    issuedCode = JSON.parse(r.body).code;
+                    return httpRequest(port, "/pair", {}, "POST", { code: issuedCode });
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 200);
+                    issuedToken = JSON.parse(r.body).token;
+                    return httpRequest(port, "/local-pair/unpair", {}, "POST", {});
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 200);
+                    assert.strictEqual(JSON.parse(r.body).paired, false);
+                    return httpRequest(port, "/local-status", {});
+                })
+                .then(function (r) {
+                    assert.strictEqual(JSON.parse(r.body).paired, false);
+                    return httpRequest(port, "/health", { Authorization: "Bearer " + issuedToken });
+                })
+                .then(function (r) {
+                    assert.strictEqual(r.status, 401);
                     agent.stop(function () {
                         cleanup();
-                        console.log("PASS: TV Agent 60s Pair Mode & lockout tests");
+                        console.log("PASS: TV Agent 60s Pair Mode, lockout & two-way unpair tests");
                         resolve();
                     });
                 })
