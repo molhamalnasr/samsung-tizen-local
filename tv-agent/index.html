@@ -12,7 +12,18 @@
             background: #0d1117;
             color: #e6edf3;
             font-family: Roboto, Arial, sans-serif;
+            overflow: hidden;
         }
+        .view {
+            display: none;
+            width: 100%;
+            height: 100%;
+            box-sizing: border-box;
+        }
+        .view.active {
+            display: block;
+        }
+        /* ── Status & Pairing View ───────────────────────────────────── */
         .container {
             box-sizing: border-box;
             width: 100%;
@@ -164,40 +175,316 @@
             font-size: 20px;
             color: #8b949e;
         }
+
+        /* ── Full-Screen Alert / Notification View ───────────────────── */
+        .msg-stage {
+            box-sizing: border-box;
+            width: 100%;
+            height: 100%;
+            padding: 72px 110px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: radial-gradient(circle at top right, #172336 0%, #090d14 68%);
+        }
+        .msg-card {
+            width: 100%;
+            max-width: 1680px;
+            background: #141a23;
+            border: 2px solid #2b3545;
+            border-left: 14px solid #1f6feb;
+            border-radius: 26px;
+            padding: 46px 56px;
+            box-sizing: border-box;
+            box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+        }
+        .msg-card.sev-info { border-left-color: #1f6feb; }
+        .msg-card.sev-success { border-left-color: #2ea043; }
+        .msg-card.sev-warning { border-left-color: #d29922; }
+        .msg-card.sev-alert { border-left-color: #f85149; }
+
+        .msg-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 28px;
+        }
+        .msg-sev-pill {
+            display: inline-block;
+            padding: 9px 22px;
+            border-radius: 999px;
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            background: #1f6feb;
+            color: #ffffff;
+        }
+        .msg-card.sev-success .msg-sev-pill { background: #238636; }
+        .msg-card.sev-warning .msg-sev-pill { background: #9e6a03; }
+        .msg-card.sev-alert .msg-sev-pill { background: #da3633; }
+
+        .msg-clock {
+            font-size: 24px;
+            color: #9aa7b8;
+            font-weight: 500;
+        }
+        .msg-body {
+            display: flex;
+            align-items: center;
+        }
+        .msg-image-wrap {
+            display: none;
+            flex: 0 0 56%;
+            margin-right: 44px;
+            background: #0a0e14;
+            border-radius: 18px;
+            overflow: hidden;
+            border: 2px solid #2b3545;
+        }
+        .msg-image-wrap.visible {
+            display: block;
+        }
+        .msg-image {
+            display: block;
+            width: 100%;
+            max-height: 580px;
+            object-fit: contain;
+            background: #000000;
+        }
+        .msg-text-col {
+            flex: 1;
+            min-width: 0;
+        }
+        .msg-title {
+            font-size: 56px;
+            font-weight: 700;
+            line-height: 1.15;
+            color: #ffffff;
+            margin: 0 0 22px 0;
+            word-wrap: break-word;
+        }
+        .msg-content {
+            font-size: 36px;
+            line-height: 1.42;
+            color: #d6e0ec;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            margin: 0;
+        }
+        .msg-progress-track {
+            display: none;
+            width: 100%;
+            height: 8px;
+            border-radius: 999px;
+            background: #232c3a;
+            margin-top: 38px;
+            overflow: hidden;
+        }
+        .msg-progress-track.visible {
+            display: block;
+        }
+        .msg-progress-fill {
+            height: 100%;
+            width: 100%;
+            background: #41BDF5;
+            border-radius: 999px;
+            transition: width 0.35s linear;
+        }
+        .msg-card.sev-success .msg-progress-fill { background: #3fb950; }
+        .msg-card.sev-warning .msg-progress-fill { background: #e3b341; }
+        .msg-card.sev-alert .msg-progress-fill { background: #f85149; }
+
+        .msg-footer {
+            margin-top: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 22px;
+            color: #8b949e;
+        }
+
+        /* ── Full-Screen Live Camera Viewer ──────────────────────────── */
+        .cam-stage {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            background: #000000;
+            overflow: hidden;
+        }
+        .cam-grid {
+            display: flex;
+            flex-wrap: wrap;
+            width: 100%;
+            height: 100%;
+        }
+        .cam-tile {
+            position: relative;
+            box-sizing: border-box;
+            width: 100%;
+            height: 100%;
+            background: #06080c;
+            border: 2px solid #161b22;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .cam-grid.count-2 .cam-tile {
+            width: 50%;
+            height: 100%;
+        }
+        .cam-grid.count-3 .cam-tile,
+        .cam-grid.count-4 .cam-tile {
+            width: 50%;
+            height: 50%;
+        }
+        .cam-tile.spotlight {
+            width: 100% !important;
+            height: 100% !important;
+        }
+        .cam-tile.hidden-tile {
+            display: none;
+        }
+        .cam-img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            background: #000000;
+        }
+        .cam-label {
+            position: absolute;
+            top: 24px;
+            left: 28px;
+            display: flex;
+            align-items: center;
+            padding: 10px 20px;
+            border-radius: 999px;
+            background: rgba(13, 17, 23, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            font-size: 24px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+        .live-dot {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #f85149;
+            margin-right: 12px;
+        }
+        .cam-status-overlay {
+            position: absolute;
+            top: 24px;
+            right: 28px;
+            padding: 10px 22px;
+            border-radius: 999px;
+            background: rgba(13, 17, 23, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            font-size: 22px;
+            color: #e6edf3;
+            z-index: 5;
+        }
+        .cam-caption-bar {
+            display: none;
+            position: absolute;
+            left: 36px;
+            right: 36px;
+            bottom: 32px;
+            padding: 20px 30px;
+            border-radius: 18px;
+            background: rgba(13, 17, 23, 0.86);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            font-size: 30px;
+            line-height: 1.35;
+            color: #ffffff;
+            z-index: 5;
+        }
+        .cam-caption-bar.visible {
+            display: block;
+        }
     </style>
 </head>
 <body>
-<div class="container">
-    <div class="card">
-        <h1>Samsung Tizen Local Agent</h1>
-        <div class="subtitle">Local Home Assistant Telemetry &amp; App Lifecycle Service</div>
-        <div class="top-bar">
-            <div id="status-badge" class="badge">STARTING SERVICE...</div>
-            <div class="actions">
-                <button id="pair-btn" class="pair-btn focused" type="button">Pair Home Assistant (60s)</button>
-                <button id="unpair-btn" class="unpair-btn" type="button">Unpair</button>
+
+<!-- 1. Agent Status & Pairing View -->
+<div id="status-view" class="view active">
+    <div class="container">
+        <div class="card">
+            <h1>Samsung Tizen Local Agent</h1>
+            <div class="subtitle">Local Home Assistant Telemetry &amp; App Lifecycle Service</div>
+            <div class="top-bar">
+                <div id="status-badge" class="badge">STARTING SERVICE...</div>
+                <div class="actions">
+                    <button id="pair-btn" class="pair-btn focused" type="button">Pair Home Assistant (60s)</button>
+                    <button id="unpair-btn" class="unpair-btn" type="button">Unpair</button>
+                </div>
             </div>
+            <div id="pair-box" class="pair-box">
+                <div class="pair-meta">Enter this 6-digit pairing code in Home Assistant (expires in <span id="pair-ttl">60</span>s):</div>
+                <div id="pair-code" class="pair-code">------</div>
+                <div class="pair-meta">Home Assistant will automatically lock this TV's allowlist to its IP and save a new Bearer token.</div>
+            </div>
+            <div class="grid">
+                <div class="row"><span class="label">Agent Port:</span><span id="val-port" class="val">-</span></div>
+                <div class="row"><span class="label">Node / Tizen:</span><span id="val-runtime" class="val">-</span></div>
+                <div class="row"><span class="label">Allowed IPs:</span><span id="val-ips" class="val">-</span></div>
+                <div class="row"><span class="label">Token Preview:</span><span id="val-token" class="val">-</span></div>
+                <div class="row"><span class="label">WS Clients:</span><span id="val-ws" class="val">-</span></div>
+                <div class="row"><span class="label">Running Apps:</span><span id="val-apps" class="val">-</span></div>
+            </div>
+            <pre id="details-box" tabindex="0">Starting background AgentService...</pre>
+            <div id="hint-text" class="hint">Checking agent status... OK to toggle 60s Pair Mode, Up/Down to scroll, Back/Exit to hide.</div>
         </div>
-        <div id="pair-box" class="pair-box">
-            <div class="pair-meta">Enter this 6-digit pairing code in Home Assistant (expires in <span id="pair-ttl">60</span>s):</div>
-            <div id="pair-code" class="pair-code">------</div>
-            <div class="pair-meta">Home Assistant will automatically lock this TV's allowlist to its IP and save a new Bearer token.</div>
-        </div>
-        <div class="grid">
-            <div class="row"><span class="label">Agent Port:</span><span id="val-port" class="val">-</span></div>
-            <div class="row"><span class="label">Node / Tizen:</span><span id="val-runtime" class="val">-</span></div>
-            <div class="row"><span class="label">Allowed IPs:</span><span id="val-ips" class="val">-</span></div>
-            <div class="row"><span class="label">Token Preview:</span><span id="val-token" class="val">-</span></div>
-            <div class="row"><span class="label">WS Clients:</span><span id="val-ws" class="val">-</span></div>
-            <div class="row"><span class="label">Running Apps:</span><span id="val-apps" class="val">-</span></div>
-        </div>
-        <pre id="details-box" tabindex="0">Starting background AgentService...</pre>
-        <div id="hint-text" class="hint">Checking agent status... OK to toggle 60s Pair Mode, Up/Down to scroll, Back/Exit to hide.</div>
     </div>
 </div>
+
+<!-- 2. Full-Screen Alert / Notification View -->
+<div id="message-view" class="view">
+    <div class="msg-stage">
+        <div id="msg-card" class="msg-card sev-info">
+            <div class="msg-header">
+                <span id="msg-sev-pill" class="msg-sev-pill">INFO</span>
+                <span id="msg-clock" class="msg-clock"></span>
+            </div>
+            <div class="msg-body">
+                <div id="msg-image-wrap" class="msg-image-wrap">
+                    <img id="msg-image" class="msg-image" alt="">
+                </div>
+                <div class="msg-text-col">
+                    <h2 id="msg-title" class="msg-title"></h2>
+                    <p id="msg-content" class="msg-content"></p>
+                </div>
+            </div>
+            <div id="msg-progress-track" class="msg-progress-track">
+                <div id="msg-progress-fill" class="msg-progress-fill"></div>
+            </div>
+            <div class="msg-footer">
+                <span id="msg-countdown">Press OK or Back to dismiss</span>
+                <span>Samsung Tizen Local</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 3. Full-Screen Live Camera View -->
+<div id="camera-view" class="view">
+    <div class="cam-stage">
+        <div id="cam-grid" class="cam-grid"></div>
+        <div id="cam-status-overlay" class="cam-status-overlay">Press OK or Back to close</div>
+        <div id="cam-caption-bar" class="cam-caption-bar"></div>
+    </div>
+</div>
+
 <script>
 "use strict";
 (function () {
+    var statusView = document.getElementById("status-view");
+    var messageView = document.getElementById("message-view");
+    var cameraView = document.getElementById("camera-view");
+
     var statusBadge = document.getElementById("status-badge");
     var detailsBox = document.getElementById("details-box");
     var hintText = document.getElementById("hint-text");
@@ -207,17 +494,43 @@
     var pairCodeEl = document.getElementById("pair-code");
     var pairTtlEl = document.getElementById("pair-ttl");
 
+    var msgCard = document.getElementById("msg-card");
+    var msgSevPill = document.getElementById("msg-sev-pill");
+    var msgClock = document.getElementById("msg-clock");
+    var msgImageWrap = document.getElementById("msg-image-wrap");
+    var msgImage = document.getElementById("msg-image");
+    var msgTitle = document.getElementById("msg-title");
+    var msgContent = document.getElementById("msg-content");
+    var msgProgressTrack = document.getElementById("msg-progress-track");
+    var msgProgressFill = document.getElementById("msg-progress-fill");
+    var msgCountdown = document.getElementById("msg-countdown");
+
+    var camGrid = document.getElementById("cam-grid");
+    var camStatusOverlay = document.getElementById("cam-status-overlay");
+    var camCaptionBar = document.getElementById("cam-caption-bar");
+
     var autoHideTimer = null;
     var autoHideRemaining = 5;
     var autoHideCancelled = false;
     var hasAutoHiddenOnce = false;
     var pairPollTimer = null;
     var livePollTimer = null;
+    var displayPollTimer = null;
     var serviceReady = false;
     var wasPairingActive = false;
     var isCurrentlyPaired = false;
     var focusedAction = "pair";
     var launchDeadline = Date.now() + 30000;
+
+    // Display mode state
+    var displayActive = false;
+    var lastDisplaySeq = -1;
+    var lastMessageImageUrl = "";
+    var activeCamerasSignature = "";
+    var cameraTimers = [];
+    var cameraImgEls = [];
+    var spotlightIdx = -1;
+    var currentCameraCount = 0;
 
     function setText(id, txt) {
         var el = document.getElementById(id);
@@ -229,7 +542,24 @@
         return code.slice(0, 3) + " " + code.slice(3);
     }
 
+    function formatClockNow() {
+        var d = new Date();
+        var hh = d.getHours();
+        var mm = d.getMinutes();
+        return (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm;
+    }
+
+    function addCacheBuster(url) {
+        if (!url) return "";
+        if (url.indexOf("authSig=") !== -1 || url.indexOf("X-Amz-Signature=") !== -1) {
+            return url;
+        }
+        var sep = url.indexOf("?") === -1 ? "?" : "&";
+        return url + sep + "_ts=" + Date.now();
+    }
+
     function hideApp() {
+        stopCameraStreams();
         try {
             if (window.tizen && tizen.application) {
                 tizen.application.getCurrentApplication().hide();
@@ -239,6 +569,207 @@
         try {
             tizen.application.getCurrentApplication().exit();
         } catch (e2) {}
+    }
+
+    function setActiveView(name) {
+        statusView.className = "view" + (name === "status" ? " active" : "");
+        messageView.className = "view" + (name === "message" ? " active" : "");
+        cameraView.className = "view" + (name === "camera" ? " active" : "");
+    }
+
+    function stopCameraStreams() {
+        var i;
+        for (i = 0; i < cameraTimers.length; i += 1) {
+            clearInterval(cameraTimers[i]);
+        }
+        cameraTimers = [];
+        for (i = 0; i < cameraImgEls.length; i += 1) {
+            try {
+                cameraImgEls[i].onerror = null;
+                cameraImgEls[i].src = "";
+            } catch (e) {}
+        }
+        cameraImgEls = [];
+        activeCamerasSignature = "";
+        spotlightIdx = -1;
+        currentCameraCount = 0;
+        if (camGrid) {
+            camGrid.innerHTML = "";
+        }
+    }
+
+    function applyCameraSpotlight() {
+        var tiles = camGrid.querySelectorAll(".cam-tile");
+        var i;
+        for (i = 0; i < tiles.length; i += 1) {
+            if (spotlightIdx === -1) {
+                tiles[i].className = "cam-tile";
+            } else if (i === spotlightIdx) {
+                tiles[i].className = "cam-tile spotlight";
+            } else {
+                tiles[i].className = "cam-tile hidden-tile";
+            }
+        }
+    }
+
+    function startSnapshotLoop(imgEl, snapshotUrl, refreshMs) {
+        var intervalMs = typeof refreshMs === "number" && refreshMs >= 250 ? refreshMs : 1000;
+        imgEl.src = addCacheBuster(snapshotUrl);
+        var timer = setInterval(function () {
+            if (!document.hidden && displayActive) {
+                imgEl.src = addCacheBuster(snapshotUrl);
+            }
+        }, intervalMs);
+        cameraTimers.push(timer);
+    }
+
+    function buildCameraGrid(cameras) {
+        stopCameraStreams();
+        var list = Array.isArray(cameras) ? cameras : [];
+        currentCameraCount = list.length;
+        camGrid.className = "cam-grid count-" + Math.min(4, Math.max(1, list.length));
+
+        var i;
+        for (i = 0; i < list.length; i += 1) {
+            (function (cam) {
+                var tile = document.createElement("div");
+                tile.className = "cam-tile";
+
+                var img = document.createElement("img");
+                img.className = "cam-img";
+                img.alt = cam.title || "Camera";
+
+                var label = document.createElement("div");
+                label.className = "cam-label";
+                var dot = document.createElement("span");
+                dot.className = "live-dot";
+                var txt = document.createElement("span");
+                txt.textContent = cam.title || "Camera";
+                label.appendChild(dot);
+                label.appendChild(txt);
+
+                tile.appendChild(img);
+                tile.appendChild(label);
+                camGrid.appendChild(tile);
+                cameraImgEls.push(img);
+
+                if (cam.stream_url) {
+                    var fellBack = false;
+                    img.onerror = function () {
+                        if (!fellBack && cam.snapshot_url) {
+                            fellBack = true;
+                            startSnapshotLoop(img, cam.snapshot_url, cam.refresh_ms);
+                        }
+                    };
+                    img.src = cam.stream_url;
+                } else if (cam.snapshot_url) {
+                    startSnapshotLoop(img, cam.snapshot_url, cam.refresh_ms);
+                }
+            })(list[i]);
+        }
+    }
+
+    function renderDisplay(display) {
+        if (!display || !display.active) {
+            if (displayActive) {
+                displayActive = false;
+                stopCameraStreams();
+                lastMessageImageUrl = "";
+                setActiveView("status");
+                hideApp();
+            }
+            return;
+        }
+
+        cancelAutoHide();
+        displayActive = true;
+
+        if (display.mode === "camera") {
+            setActiveView("camera");
+            var sig = JSON.stringify(display.cameras || []);
+            if (sig !== activeCamerasSignature) {
+                buildCameraGrid(display.cameras || []);
+                activeCamerasSignature = sig;
+            }
+            var captionText = display.caption || display.message || "";
+            if (captionText) {
+                camCaptionBar.textContent = captionText;
+                camCaptionBar.className = "cam-caption-bar visible";
+            } else {
+                camCaptionBar.textContent = "";
+                camCaptionBar.className = "cam-caption-bar";
+            }
+            var navTip = currentCameraCount > 1 ? "Left/Right: Zoom · " : "";
+            if (display.duration_s > 0 && display.remaining_s > 0) {
+                camStatusOverlay.textContent = navTip + "Closing in " + display.remaining_s + "s · Back/OK to close";
+            } else {
+                camStatusOverlay.textContent = navTip + "Press Back or OK to close";
+            }
+            return;
+        }
+
+        // Message / alert mode
+        stopCameraStreams();
+        setActiveView("message");
+        var sev = display.severity || "info";
+        msgCard.className = "msg-card sev-" + sev;
+        msgSevPill.textContent = sev.toUpperCase();
+        msgClock.textContent = formatClockNow();
+        msgTitle.textContent = display.title || "Home Assistant";
+        msgContent.textContent = display.message || "";
+
+        if (display.image_url) {
+            msgImageWrap.className = "msg-image-wrap visible";
+            if (display.image_url !== lastMessageImageUrl || display.seq !== lastDisplaySeq) {
+                lastMessageImageUrl = display.image_url;
+                msgImage.src = addCacheBuster(display.image_url);
+            }
+        } else {
+            msgImageWrap.className = "msg-image-wrap";
+            lastMessageImageUrl = "";
+            msgImage.src = "";
+        }
+
+        if (display.duration_s > 0) {
+            var pct = Math.max(0, Math.min(100, Math.round((display.remaining_s / display.duration_s) * 100)));
+            msgProgressTrack.className = "msg-progress-track visible";
+            msgProgressFill.style.width = pct + "%";
+            msgCountdown.textContent = "Closing in " + display.remaining_s + "s · Press OK or Back to dismiss";
+        } else {
+            msgProgressTrack.className = "msg-progress-track";
+            msgCountdown.textContent = "Press OK or Back to dismiss";
+        }
+        lastDisplaySeq = display.seq;
+    }
+
+    function pollDisplay() {
+        requestJson("GET", "http://127.0.0.1:8765/local-display", function (res) {
+            if (res && res.ok) {
+                renderDisplay(res.display);
+            }
+        }, function () {});
+    }
+
+    function startDisplayPolling() {
+        if (displayPollTimer) return;
+        displayPollTimer = setInterval(function () {
+            if (!document.hidden) {
+                pollDisplay();
+            }
+        }, 400);
+    }
+
+    function dismissDisplay() {
+        displayActive = false;
+        stopCameraStreams();
+        lastMessageImageUrl = "";
+        requestJson("POST", "http://127.0.0.1:8765/local-display/dismiss", function () {
+            setActiveView("status");
+            hideApp();
+        }, function () {
+            setActiveView("status");
+            hideApp();
+        });
     }
 
     function updateScrollHint() {
@@ -270,7 +801,7 @@
     function startLivePolling() {
         if (livePollTimer) return;
         livePollTimer = setInterval(function () {
-            if (!document.hidden && !wasPairingActive) {
+            if (!document.hidden && !wasPairingActive && !displayActive) {
                 pollStatus();
             }
         }, 2000);
@@ -286,7 +817,7 @@
     }
 
     function startAutoHide() {
-        if (autoHideCancelled || hasAutoHiddenOnce || autoHideTimer || !isCurrentlyPaired || wasPairingActive) return;
+        if (autoHideCancelled || hasAutoHiddenOnce || autoHideTimer || !isCurrentlyPaired || wasPairingActive || displayActive) return;
         autoHideRemaining = 5;
         autoHideTimer = setInterval(function () {
             autoHideRemaining -= 1;
@@ -380,6 +911,8 @@
         setText("val-apps", String(data.running_app_count || 0));
         detailsBox.textContent = JSON.stringify(data, null, 2);
         startLivePolling();
+        startDisplayPolling();
+        pollDisplay();
         startAutoHide();
     }
 
@@ -440,14 +973,38 @@
     }
 
     document.addEventListener("visibilitychange", function () {
-        if (!document.hidden && serviceReady) {
+        if (document.hidden) {
+            stopCameraStreams();
+            return;
+        }
+        if (serviceReady) {
             cancelAutoHide();
+            pollDisplay();
             pollStatus();
         }
     });
 
     document.addEventListener("keydown", function (ev) {
         cancelAutoHide();
+        if (displayActive) {
+            if (currentCameraCount > 1 && (ev.keyCode === 37 || ev.keyCode === 39)) {
+                ev.preventDefault();
+                if (ev.keyCode === 39) {
+                    spotlightIdx = spotlightIdx + 1 >= currentCameraCount ? -1 : spotlightIdx + 1;
+                } else {
+                    spotlightIdx = spotlightIdx - 1 < -1 ? currentCameraCount - 1 : spotlightIdx - 1;
+                }
+                applyCameraSpotlight();
+                return;
+            }
+            if (ev.keyCode === 13 || ev.keyCode === 10009 || ev.keyCode === 27 || ev.keyCode === 10182) {
+                ev.preventDefault();
+                dismissDisplay();
+                return;
+            }
+            return;
+        }
+
         if (ev.keyCode === 37) {
             ev.preventDefault();
             focusedAction = "pair";
@@ -500,16 +1057,22 @@
             new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
             serviceId,
             function () {
+                pollDisplay();
                 pollStatus();
             },
             function (err) {
+                pollDisplay();
                 pollStatus(err && err.message ? err.message : String(err));
             }
         );
     } catch (e) {
+        pollDisplay();
         pollStatus(e && e.message ? e.message : String(e));
     }
-    setTimeout(function () { pollStatus(); }, 1000);
+    setTimeout(function () {
+        pollDisplay();
+        pollStatus();
+    }, 1000);
 })();
 </script>
 </body>

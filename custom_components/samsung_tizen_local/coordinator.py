@@ -40,6 +40,13 @@ from .adapters.youtube_lounge import (
     async_play_youtube_official,
     parse_youtube_url,
 )
+from .camera_proxy import (
+    PROXY_SNAPSHOT_PATH,
+    PROXY_STREAM_PATH,
+    async_resolve_tv_media_url,
+    get_camera_proxy_store,
+    resolve_local_base_url,
+)
 from .const import (
     DEFAULT_AGENT_APP_ID,
     DEFAULT_HDMI_SOURCES,
@@ -190,6 +197,11 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._last_external_speakers_ts = 0.0
         self._last_selected_external_speaker: str | None = None
         self._restore_task: asyncio.Task[Any] | None = None
+        self._display_restore_task: asyncio.Task[Any] | None = None
+        self._display_active: bool = False
+        self._display_restore_enabled: bool = False
+        self._display_prev_app_id: str | None = None
+        self._display_prev_input: str | None = None
         self._session = session
         self.config_entry = config_entry
         self._reauth_triggered = False
@@ -280,6 +292,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             with contextlib.suppress(asyncio.CancelledError):
                 await self._restore_task
         self._restore_task = None
+        self._cancel_display_restore_task()
+        self._revoke_display_tokens()
         if self.agent_client is not None:
             await self.agent_client.async_stop()
 
@@ -353,6 +367,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             )
         elif ev_type == "playback_changed":
             self._apply_playback_payload(payload.get("playback"))
+        elif ev_type == "display_closed":
+            self._on_display_closed(str(payload.get("reason") or "closed"))
+            return
         else:
             return
         self.async_set_updated_data(self.tv_state)
@@ -1110,6 +1127,309 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             raise
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("Post-announcement source restore skipped: %s", exc)
+
+    # -- On-TV Full-Screen Alert, Notify & Live Camera Display (:8765) -------
+
+    def _display_entry_id(self) -> str:
+        if self.config_entry is not None and getattr(self.config_entry, "entry_id", None):
+            return str(self.config_entry.entry_id)
+        return self.host
+
+    def _revoke_display_tokens(self) -> None:
+        get_camera_proxy_store(self.hass).revoke_entry(self._display_entry_id())
+
+    def _cancel_display_restore_task(self) -> None:
+        if self._display_restore_task is not None and not self._display_restore_task.done():
+            self._display_restore_task.cancel()
+        self._display_restore_task = None
+
+    def _capture_display_prev_source(self, restore_source: bool) -> None:
+        """Snapshot the active app or HDMI input before opening an on-TV alert/camera."""
+        self._display_restore_enabled = bool(restore_source)
+        if self._display_active:
+            return
+        fg = self.tv_state.foreground_app
+        fg_id = fg.app_id if fg is not None else None
+        if fg_id and fg_id != self.agent_app_id:
+            self._display_prev_app_id = fg_id
+        else:
+            self._display_prev_app_id = None
+        self._display_prev_input = self.tv_state.input_source
+
+    def _on_display_closed(self, reason: str) -> None:
+        was_active = self._display_active
+        should_restore = self._display_restore_enabled and was_active
+        prev_app = self._display_prev_app_id
+        prev_input = self._display_prev_input
+        self._display_active = False
+        self._display_restore_enabled = False
+        self._display_prev_app_id = None
+        self._display_prev_input = None
+        self._cancel_display_restore_task()
+        self._revoke_display_tokens()
+        self._record_contact("display_closed", reason)
+        if should_restore and (prev_app or prev_input):
+            self.hass.async_create_task(self._async_restore_display_source(prev_app, prev_input))
+
+    async def _async_restore_display_source(
+        self, prev_app_id: str | None, prev_input: str | None
+    ) -> None:
+        try:
+            await asyncio.sleep(0.35)
+            if prev_app_id and prev_app_id != self.agent_app_id:
+                await self.async_launch_app(prev_app_id)
+            elif prev_input:
+                await self.async_select_source(prev_input)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Post-display source restore skipped: %s", exc)
+
+    def _schedule_display_fallback_restore(self, duration: float) -> None:
+        self._cancel_display_restore_task()
+        if duration <= 0 or not self._display_restore_enabled:
+            return
+
+        async def _fallback() -> None:
+            try:
+                await asyncio.sleep(duration + 2.0)
+                if self._display_active:
+                    self._on_display_closed("timeout_fallback")
+            except asyncio.CancelledError:
+                raise
+
+        self._display_restore_task = self.hass.async_create_task(_fallback())
+
+    def _require_connected_agent(self) -> TizenAgentClient:
+        if self.agent_client is None or not self.agent_client.connected:
+            raise HomeAssistantError(
+                f"On-TV Agent is not connected on {self.tv_name} ({self.host}). "
+                "Install and pair Samsung Tizen Local Agent to show on-TV alerts or cameras."
+            )
+        return self.agent_client
+
+    def _build_camera_proxy_urls(
+        self,
+        camera_entity_id: str,
+        *,
+        ttl_seconds: float,
+        refresh_interval: float = 1.0,
+    ) -> tuple[str, str]:
+        base = resolve_local_base_url(self.hass)
+        if not base:
+            raise HomeAssistantError(
+                "Could not determine a local Home Assistant URL for the TV to reach the camera "
+                "proxy. Configure Home Assistant's Local Network URL in "
+                "Settings → System → Network."
+            )
+        token = get_camera_proxy_store(self.hass).issue(
+            entity_id=camera_entity_id,
+            entry_id=self._display_entry_id(),
+            ttl_seconds=ttl_seconds,
+            refresh_interval=refresh_interval,
+        )
+        snap_url = base + PROXY_SNAPSHOT_PATH.format(token=token)
+        stream_url = base + PROXY_STREAM_PATH.format(token=token)
+        return stream_url, snap_url
+
+    async def async_show_message(
+        self,
+        message: str,
+        *,
+        title: str | None = None,
+        severity: str = "info",
+        duration: float = 12.0,
+        image_url: str | None = None,
+        camera_entity_id: str | None = None,
+        message_id: str | None = None,
+        restore_source: bool = True,
+    ) -> None:
+        """Display a full-screen alert/notification card via the On-TV Agent."""
+        agent = self._require_connected_agent()
+        self._capture_display_prev_source(restore_source)
+        self._revoke_display_tokens()
+
+        resolved_img: str | None = None
+        if camera_entity_id:
+            ttl = max(float(duration) + 60.0, 120.0) if duration > 0 else 600.0
+            _, resolved_img = self._build_camera_proxy_urls(camera_entity_id, ttl_seconds=ttl)
+        elif image_url:
+            resolved_img = await async_resolve_tv_media_url(self.hass, image_url)
+
+        payload: dict[str, Any] = {
+            "mode": "message",
+            "title": title or "Home Assistant",
+            "message": message,
+            "severity": severity,
+            "duration": float(duration),
+            "ui_app_id": self.agent_app_id,
+            "launch_ui": True,
+        }
+        if resolved_img:
+            payload["image_url"] = resolved_img
+        if message_id:
+            payload["id"] = message_id
+
+        try:
+            await agent.async_show_display(payload)
+        except TizenAgentError as exc:
+            self._revoke_display_tokens()
+            raise HomeAssistantError(
+                f"Could not display message on {self.tv_name}: {exc}"
+            ) from None
+
+        self._display_active = True
+        self._schedule_display_fallback_restore(float(duration))
+
+    async def async_update_message(
+        self,
+        *,
+        message: str | None = None,
+        title: str | None = None,
+        severity: str | None = None,
+        image_url: str | None = None,
+        camera_entity_id: str | None = None,
+        caption: str | None = None,
+        duration: float | None = None,
+        message_id: str | None = None,
+    ) -> None:
+        """Live-update an active on-TV alert message or camera caption without relaunching."""
+        agent = self._require_connected_agent()
+        payload: dict[str, Any] = {}
+        if message_id:
+            payload["id"] = message_id
+        if title is not None:
+            payload["title"] = title
+        if message is not None:
+            payload["message"] = message
+        if severity is not None:
+            payload["severity"] = severity
+        if caption is not None:
+            payload["caption"] = caption
+        if duration is not None:
+            payload["duration"] = float(duration)
+
+        if camera_entity_id:
+            ttl = max(float(duration or 60.0) + 60.0, 120.0)
+            _, snap_url = self._build_camera_proxy_urls(camera_entity_id, ttl_seconds=ttl)
+            payload["image_url"] = snap_url
+        elif image_url is not None:
+            payload["image_url"] = (
+                await async_resolve_tv_media_url(self.hass, image_url) if image_url else ""
+            )
+
+        try:
+            await agent.async_update_display(payload)
+        except TizenAgentError as exc:
+            raise HomeAssistantError(f"Could not update display on {self.tv_name}: {exc}") from None
+
+        if duration is not None and self._display_active:
+            self._schedule_display_fallback_restore(float(duration))
+
+    async def async_play_camera(
+        self,
+        *,
+        camera_entity_ids: Sequence[str] | None = None,
+        stream_url: str | Sequence[str] | None = None,
+        snapshot_url: str | Sequence[str] | None = None,
+        title: str | None = None,
+        caption: str | None = None,
+        duration: float = 30.0,
+        refresh_interval: float = 1.0,
+        restore_source: bool = True,
+    ) -> None:
+        """Stream 1 to 4 HA camera entities or direct MJPEG/snapshot URLs on the TV."""
+        agent = self._require_connected_agent()
+        cameras: list[dict[str, Any]] = []
+        ttl = max(float(duration) + 60.0, 120.0) if duration > 0 else 600.0
+        refresh_ms = max(250, int(round(float(refresh_interval) * 1000)))
+
+        self._capture_display_prev_source(restore_source)
+        self._revoke_display_tokens()
+
+        for cam_id in list(camera_entity_ids or [])[:4]:
+            cam_stream, cam_snap = self._build_camera_proxy_urls(
+                cam_id, ttl_seconds=ttl, refresh_interval=refresh_interval
+            )
+            cam_title = title
+            if not cam_title or len(camera_entity_ids or []) > 1:
+                st = getattr(self.hass, "states", None)
+                state_obj = st.get(cam_id) if st is not None else None
+                cam_title = (
+                    state_obj.attributes.get("friendly_name")
+                    if state_obj is not None and isinstance(state_obj.attributes, dict)
+                    else None
+                ) or cam_id
+            cameras.append(
+                {
+                    "title": str(cam_title),
+                    "stream_url": cam_stream,
+                    "snapshot_url": cam_snap,
+                    "refresh_ms": refresh_ms,
+                }
+            )
+
+        raw_streams = [stream_url] if isinstance(stream_url, str) else list(stream_url or [])
+        raw_snaps = [snapshot_url] if isinstance(snapshot_url, str) else list(snapshot_url or [])
+        direct_count = max(len(raw_streams), len(raw_snaps))
+        for idx in range(direct_count):
+            if len(cameras) >= 4:
+                break
+            s_raw = raw_streams[idx] if idx < len(raw_streams) else None
+            p_raw = raw_snaps[idx] if idx < len(raw_snaps) else None
+            resolved_stream = await async_resolve_tv_media_url(self.hass, s_raw) if s_raw else None
+            resolved_snap = await async_resolve_tv_media_url(self.hass, p_raw) if p_raw else None
+            if resolved_stream or resolved_snap:
+                cam_label = (
+                    title
+                    if title and direct_count == 1 and not cameras
+                    else (f"{title} {idx + 1}" if title else f"Camera {len(cameras) + 1}")
+                )
+                cameras.append(
+                    {
+                        "title": cam_label,
+                        "stream_url": resolved_stream,
+                        "snapshot_url": resolved_snap,
+                        "refresh_ms": refresh_ms,
+                    }
+                )
+
+        if not cameras:
+            raise HomeAssistantError(
+                "Provide at least one camera_entity_id, stream_url, or snapshot_url."
+            )
+
+        payload: dict[str, Any] = {
+            "mode": "camera",
+            "title": title or cameras[0]["title"],
+            "caption": caption or "",
+            "cameras": cameras,
+            "duration": float(duration),
+            "ui_app_id": self.agent_app_id,
+            "launch_ui": True,
+        }
+
+        try:
+            await agent.async_show_display(payload)
+        except TizenAgentError as exc:
+            self._revoke_display_tokens()
+            raise HomeAssistantError(
+                f"Could not start camera view on {self.tv_name}: {exc}"
+            ) from None
+
+        self._display_active = True
+        self._schedule_display_fallback_restore(float(duration))
+
+    async def async_dismiss_display(self) -> None:
+        """Immediately close any active alert or camera view on the TV."""
+        agent = self._require_connected_agent()
+        try:
+            await agent.async_clear_display(reason="dismissed")
+        except TizenAgentError as exc:
+            raise HomeAssistantError(
+                f"Could not dismiss display on {self.tv_name}: {exc}"
+            ) from None
+        self._on_display_closed("dismissed")
 
     async def async_set_audio_output(self, option: str) -> None:
         """Switch TV audio output between Internal, Optical, or an external speaker."""

@@ -807,11 +807,168 @@ function testPlaybackAndAppControl() {
     });
 }
 
+function testDisplayModeRpcAndLocalEndpoints() {
+    return new Promise(function (resolve, reject) {
+        var token = "display_mode_test_token_1234567890abcdef";
+        var mockRest = http.createServer(function (req, res) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+                device: { PowerState: "on", name: "Test TV", model: "19_MUSEM_QTV", modelName: "GQ55Q70R" }
+            }));
+        });
+        var launchedUiIds = [];
+        var mockTizen = {
+            application: {
+                getCurrentApplication: function () {
+                    return { appInfo: { packageId: "stlAgent01" } };
+                },
+                getAppsInfo: function (onOk) { onOk([]); },
+                getAppsContext: function (onOk) { onOk([]); },
+                launch: function (appId, onOk) {
+                    launchedUiIds.push(appId);
+                    if (onOk) onOk();
+                }
+            }
+        };
+
+        mockRest.listen(0, "127.0.0.1", function () {
+            var restPort = mockRest.address().port;
+            var agent = agentLib.createAgent({
+                config: {
+                    port: 0,
+                    token: token,
+                    allowed_ips: ["127.0.0.1"],
+                    poll_interval_ms: 5000,
+                    rest_base_url: "http://127.0.0.1:" + restPort
+                },
+                tizenApi: mockTizen
+            });
+            agent.start(function (err) {
+                if (err) {
+                    mockRest.close();
+                    return reject(err);
+                }
+                var port = agent.getPort();
+                var wsClient = null;
+                function waitForType(expectedType) {
+                    return wsClient.nextMessage(2000).then(function (msg) {
+                        if (msg && msg.type === expectedType) {
+                            return msg;
+                        }
+                        return waitForType(expectedType);
+                    });
+                }
+                connectWs(port, token)
+                    .then(function (client) {
+                        wsClient = client;
+                        return waitForType("state_snapshot");
+                    })
+                    .then(function () {
+                        wsClient.sendJson({
+                            id: "d1",
+                            cmd: "show_display",
+                            params: {
+                                mode: "message",
+                                id: "doorbell",
+                                title: "Doorbell",
+                                message: "Motion detected",
+                                severity: "alert",
+                                duration: 30,
+                                ui_app_id: "stlAgent01.SamsungTizenLocalAgent"
+                            }
+                        });
+                        return waitForType("rpc_result");
+                    })
+                    .then(function (res) {
+                        assert.strictEqual(res.ok, true);
+                        assert.strictEqual(res.result.launched_ui, true);
+                        assert.strictEqual(launchedUiIds[0], "stlAgent01.SamsungTizenLocalAgent");
+                        return httpRequest(port, "/local-display", {}, "GET");
+                    })
+                    .then(function (resp) {
+                        assert.strictEqual(resp.status, 200);
+                        var body = JSON.parse(resp.body);
+                        assert.strictEqual(body.display.active, true);
+                        assert.strictEqual(body.display.mode, "message");
+                        assert.strictEqual(body.display.title, "Doorbell");
+                        assert.strictEqual(body.display.severity, "alert");
+                        wsClient.sendJson({
+                            id: "d2",
+                            cmd: "update_display",
+                            params: {
+                                id: "doorbell",
+                                message: "Courier left a package",
+                                severity: "success"
+                            }
+                        });
+                        return waitForType("rpc_result");
+                    })
+                    .then(function (res) {
+                        assert.strictEqual(res.ok, true);
+                        assert.strictEqual(res.result.updated, true);
+                        assert.strictEqual(res.result.display.message, "Courier left a package");
+                        assert.strictEqual(res.result.display.severity, "success");
+                        return httpRequest(port, "/local-display/dismiss", {}, "POST");
+                    })
+                    .then(function (resp) {
+                        assert.strictEqual(resp.status, 200);
+                        var body = JSON.parse(resp.body);
+                        assert.strictEqual(body.display.active, false);
+                        return waitForType("display_closed");
+                    })
+                    .then(function (ev) {
+                        assert.strictEqual(ev.type, "display_closed");
+                        assert.strictEqual(ev.reason, "dismissed");
+                        // Test camera mode + auto-expiry broadcast
+                        wsClient.sendJson({
+                            id: "d3",
+                            cmd: "show_display",
+                            params: {
+                                mode: "camera",
+                                title: "Front Door",
+                                cameras: [{ title: "Front", stream_url: "http://127.0.0.1/mjpeg" }],
+                                duration: 0.15,
+                                launch_ui: false
+                            }
+                        });
+                        return waitForType("rpc_result");
+                    })
+                    .then(function (res) {
+                        assert.strictEqual(res.ok, true);
+                        assert.strictEqual(res.result.display.mode, "camera");
+                        assert.strictEqual(res.result.display.cameras.length, 1);
+                        return waitForType("display_closed");
+                    })
+                    .then(function (ev) {
+                        assert.strictEqual(ev.type, "display_closed");
+                        assert.strictEqual(ev.reason, "expired");
+                        wsClient.close();
+                        agent.stop(function () {
+                            mockRest.close(function () {
+                                console.log("PASS: TV Agent display alert, camera & auto-expiry tests");
+                                resolve();
+                            });
+                        });
+                    })
+                    .catch(function (testErr) {
+                        if (wsClient) wsClient.close();
+                        agent.stop(function () {
+                            mockRest.close(function () {
+                                reject(testErr);
+                            });
+                        });
+                    });
+            });
+        });
+    });
+}
+
 checkEs5StaticGuard();
 testLoadConfigPrecedence();
 testPairModeFlow()
     .then(runIntegrationTests)
     .then(testPlaybackAndAppControl)
+    .then(testDisplayModeRpcAndLocalEndpoints)
     .catch(function (err) {
         console.error("FAIL:", err);
         process.exit(1);

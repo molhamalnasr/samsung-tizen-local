@@ -243,3 +243,261 @@ pointer:
       required: false
       selector:
         text:
+
+show_message:
+  name: Show full-screen TV message
+  description: >-
+    Display a full-screen notification card (with optional snapshot/image) on the TV via the
+    On-TV Agent, then automatically return to the previous app or HDMI input.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    message:
+      name: Message
+      description: Notification body text shown on the TV screen.
+      required: true
+      example: "Someone is at the front door."
+      selector:
+        text:
+          multiline: true
+    title:
+      name: Title
+      description: Optional heading displayed above the message.
+      required: false
+      example: "Front Doorbell"
+      selector:
+        text:
+    severity:
+      name: Severity
+      description: Accent color and badge style for the alert card.
+      required: false
+      default: info
+      selector:
+        select:
+          options:
+            - info
+            - success
+            - warning
+            - alert
+    duration:
+      name: Duration
+      description: Seconds before automatically dismissing the card (0 = stay open until dismissed).
+      required: false
+      default: 12
+      selector:
+        number:
+          min: 0
+          max: 300
+          unit_of_measurement: s
+          mode: box
+    image_url:
+      name: Image URL
+      description: Optional HTTP(S) image URL, /local/... path, or media-source:// image to display beside the text.
+      required: false
+      example: "media-source://media_source/local/snapshot.jpg"
+      selector:
+        text:
+    camera_entity_id:
+      name: Camera snapshot entity
+      description: Optional Home Assistant camera entity to capture and display a live snapshot beside the message.
+      required: false
+      selector:
+        entity:
+          domain: camera
+    message_id:
+      name: Message ID
+      description: Optional identifier so update_message can live-update this alert in place.
+      required: false
+      example: "doorbell"
+      selector:
+        text:
+    restore_source:
+      name: Restore previous app/input
+      description: Automatically return to the previously active TV app or HDMI input when the message closes.
+      required: false
+      default: true
+      selector:
+        boolean:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+update_message:
+  name: Update active TV message or camera caption
+  description: >-
+    Live-update the text, severity, image, camera caption, or countdown of an already-visible
+    TV alert or camera screen without relaunching the app.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    message:
+      name: Message
+      description: Updated body text for an active message card.
+      required: false
+      selector:
+        text:
+          multiline: true
+    title:
+      name: Title
+      description: Updated heading text.
+      required: false
+      selector:
+        text:
+    severity:
+      name: Severity
+      description: Updated severity badge and accent color.
+      required: false
+      selector:
+        select:
+          options:
+            - info
+            - success
+            - warning
+            - alert
+    caption:
+      name: Camera caption
+      description: Updated bottom caption banner while a live camera view is active.
+      required: false
+      example: "Package delivered at the front porch."
+      selector:
+        text:
+    image_url:
+      name: Image URL
+      description: Updated image URL (empty string clears the image).
+      required: false
+      selector:
+        text:
+    camera_entity_id:
+      name: Camera snapshot entity
+      description: Optional camera entity to refresh the message snapshot.
+      required: false
+      selector:
+        entity:
+          domain: camera
+    duration:
+      name: Reset countdown duration
+      description: Optional new countdown in seconds (0 = stay open until dismissed).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    message_id:
+      name: Message ID
+      description: Only apply the update if the currently displayed message matches this ID.
+      required: false
+      selector:
+        text:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+play_camera:
+  name: Show live camera(s) on TV
+  description: >-
+    Display 1 to 4 live Home Assistant cameras (or direct MJPEG/JPEG stream URLs) full-screen
+    or in a 2x2 grid via the On-TV Agent, with optional live caption and automatic source restore.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    camera_entity_id:
+      name: Camera entities
+      description: One to four Home Assistant camera entities to stream via a short-lived local proxy token.
+      required: false
+      selector:
+        entity:
+          domain: camera
+          multiple: true
+    stream_url:
+      name: Direct MJPEG stream URL(s)
+      description: One to four direct HTTP MJPEG stream URLs (for example from go2rtc, Frigate, or IP cameras).
+      required: false
+      selector:
+        text:
+          multiple: true
+    snapshot_url:
+      name: Direct snapshot URL(s)
+      description: One to four direct HTTP JPEG/PNG snapshot URLs (auto-refreshed at refresh_interval).
+      required: false
+      selector:
+        text:
+          multiple: true
+    title:
+      name: Camera title
+      description: Optional label displayed on the camera overlay.
+      required: false
+      example: "Front Door"
+      selector:
+        text:
+    caption:
+      name: Bottom caption
+      description: Optional live caption banner shown at the bottom of the camera view (can be updated with update_message).
+      required: false
+      example: "Motion detected at the front door"
+      selector:
+        text:
+    duration:
+      name: Duration
+      description: Seconds before automatically closing the camera view (0 = stay open until dismissed).
+      required: false
+      default: 30
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    refresh_interval:
+      name: Snapshot refresh interval
+      description: Refresh cadence in seconds when using snapshot URLs or cameras without native MJPEG.
+      required: false
+      default: 1.0
+      selector:
+        number:
+          min: 0.25
+          max: 10
+          step: 0.25
+          unit_of_measurement: s
+          mode: box
+    restore_source:
+      name: Restore previous app/input
+      description: Automatically return to the previously active TV app or HDMI input when the camera view closes.
+      required: false
+      default: true
+      selector:
+        boolean:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+dismiss_display:
+  name: Dismiss active TV alert or camera
+  description: Immediately close any active full-screen alert message or camera view on the TV.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
