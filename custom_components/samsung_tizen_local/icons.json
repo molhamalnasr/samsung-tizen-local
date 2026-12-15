@@ -15,6 +15,9 @@
       },
       "open_channel_list": {
         "default": "mdi:format-list-numbered"
+      },
+      "download_app_logos": {
+        "default": "mdi:image-sync"
       }
     },
     "update": {

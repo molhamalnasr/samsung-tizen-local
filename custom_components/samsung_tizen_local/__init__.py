@@ -36,6 +36,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import SamsungTizenCoordinator
+from .frontend import async_setup_frontend
 from .profiles import get_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    await async_setup_frontend(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     _register_services(hass)

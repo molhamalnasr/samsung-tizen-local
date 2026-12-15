@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import SamsungTizenCoordinator
+from .coordinator import SamsungTizenCoordinator, is_user_launchable_app
+from .logos import async_download_app_logos
 from .models import PowerState
 
 SCREEN_BUTTONS: tuple[tuple[str, str], ...] = (
@@ -27,11 +30,13 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up quick TV screen buttons."""
+    """Set up quick TV screen buttons and configuration utility buttons."""
     coordinator: SamsungTizenCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [SamsungScreenButton(coordinator, entry, key, code) for key, code in SCREEN_BUTTONS]
-    )
+    entities: list[ButtonEntity] = [
+        SamsungScreenButton(coordinator, entry, key, code) for key, code in SCREEN_BUTTONS
+    ]
+    entities.append(DownloadAppLogosButton(coordinator, entry))
+    async_add_entities(entities)
 
 
 class SamsungScreenButton(CoordinatorEntity[SamsungTizenCoordinator], ButtonEntity):
@@ -63,3 +68,30 @@ class SamsungScreenButton(CoordinatorEntity[SamsungTizenCoordinator], ButtonEnti
 
     async def async_press(self) -> None:
         await self.coordinator.async_send_key(self._key_code)
+
+
+class DownloadAppLogosButton(CoordinatorEntity[SamsungTizenCoordinator], ButtonEntity):
+    """Fetch public favicons for installed TV apps into /config/samsung_tizen_local/apps."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "download_app_logos"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: SamsungTizenCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_download_app_logos"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=coordinator.tv_name,
+            manufacturer="Samsung",
+            model=coordinator.tv_state.model_name or coordinator.profile.display_name,
+        )
+
+    async def async_press(self) -> None:
+        apps = {
+            app.app_id: app.name
+            for app in self.coordinator.tv_state.installed_apps
+            if is_user_launchable_app(app)
+        }
+        await async_download_app_logos(self.hass, apps, async_get_clientsession(self.hass))
+        self.coordinator.async_set_updated_data(self.coordinator.tv_state)

@@ -43,6 +43,8 @@ jobs:
           python-version: "3.12"
       - name: Run TV Agent ES5, HTTP, WS & Pair Mode tests
         run: node tests/tv_agent/test_agent.js
+      - name: Check bundled Lovelace card JS syntax
+        run: node --check custom_components/samsung_tizen_local/frontend/samsung-tizen-local-card.js
       - name: Smoke-test generic secret-free .wgt build
         run: |
           python3 scripts/build_wgt.py --generic --boot-attrs --out dist/samsung-tizen-local-agent.wgt

@@ -24,6 +24,7 @@
 - **TV Settings Selects:** Change **Audio output** (TV Speaker, Optical, HDMI/Wi-Fi external speakers, read-only Q-Symphony `TV + Soundbar`), **Sound mode**, and **Picture mode** directly from Home Assistant.
 - **Linked Q-Series Soundbar & Q-Symphony (`:1516`):** Automatically discovers compatible local soundbars, exposes independent power/volume/mute/input/sound mode/codec controls even while the TV is off, and mirrors/delegates TV volume controls during Q-Symphony.
 - **Force-Kill Apps (`samsung_tizen_local.kill_app`):** Stop frozen or background apps directly from Home Assistant automations or scripts.
+- **Bundled Zero-Config Dashboard Card (`custom:samsung-tizen-local-card`) & App Logos:** Automatically registered in Home Assistant's **Add Card** picker with a visual editor — combines TV power/volume/playback, **linked Q-Series Soundbar** controls, a visual **App Logo Grid** with 1-click **Download Logos** (and active-app force-kill), press-and-hold **D-Pad + Touchpad + TV Keyboard / Open URL** bar, and **TV Picture/Sound/Audio Output** selects in one reorderable card.
 - **Zero-Hassle Setup & Diagnostics:** Automatic **SSDP TV discovery** (with automatic IP updates), **Reauthentication** flow, **Two-Way Unpair**, **On-TV Agent `update` entity**, and **Download Diagnostics** with full secret/MAC redaction and a rolling contact log.
 - **Fast Standby Wake Recovery:** Wake-on-LAN triggers sub-second WS reconnect and IP Control backoff reset (`~3.4 s` full recovery on tested hardware).
 - **Safe Coexistence:** Leaves Tizen Developer Mode `Host PC IP` at `127.0.0.1` (compatible with TizenTube and other sideloaded apps) and leaves SmartThings untouched.
@@ -39,6 +40,10 @@
 | TV Device Controls & Diagnostics | Linked Q-Series Soundbar Controls |
 | :---: | :---: |
 | ![TV Device Controls](./docs/images/ha-tv-device.png) | ![Soundbar Device Controls](./docs/images/ha-soundbar-device.png) |
+
+| Bundled Card — Remote, TV & Soundbar | Bundled Card — App Logos & TV Settings |
+| :---: | :---: |
+| ![Bundled Card — Remote, TV & Soundbar](./docs/images/ha-card-controls.png) | ![Bundled Card — App Logos & TV Settings](./docs/images/ha-card-apps-settings.png) |
 
 <details>
 <summary>Home Assistant Integration Overview</summary>
@@ -61,6 +66,7 @@
 | **TV Sound / Picture / Audio Output Selects** | ✅ | ❌ | ⚠️ Partial | ❌ |
 | **Local Q-Series Soundbar + Q-Symphony** | ✅ | ❌ | ⚠️ Cloud-only | ❌ |
 | **Keyboard Typing, Pointer & Key Sequences** | ✅ | ⚠️ Basic keys only | ❌ | ❌ |
+| **Built-In Lovelace Card & App Logos** | ✅ Zero-config | ❌ | ❌ | ❌ |
 | **Protected by IP Allowlist + Bearer Token** | ✅ | ⚠️ Prompt only | Cloud OAuth | ❌ Unauthenticated LAN root bridge |
 
 ---
@@ -169,7 +175,7 @@ If you want local Soundbar and Q-Symphony control:
 | :--- | :--- | :--- |
 | **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs + user apps, current running app, `playing`/`paused` state, **Local Media / TTS Casting & Media Browser** |
 | **TV** | `remote` | Navigation, playback, channel/number keys, power commands |
-| **TV** | `button` | **Home screen**, **Menu**, **Sources**, **Guide**, **Channel list** |
+| **TV** | `button` | **Home screen**, **Menu**, **Sources**, **Guide**, **Channel list**, **Download app logos** |
 | **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode** |
 | **TV** | `sensor` | **Active input**, **Foreground app**, **TV profile** |
 | **TV** | `binary_sensor` | **On-TV agent connected** *(with pairing status & hint)*, **IP Control connected** |
@@ -182,6 +188,25 @@ If you want local Soundbar and Q-Symphony control:
 | **Actions** | `samsung_tizen_local.send_keys` / `hold_key` | Send key sequences (with repeats, delay, or hold) or press-and-hold a single key |
 | **Actions** | `samsung_tizen_local.pointer` | Move, left/right click, or scroll the TV's mouse pointer |
 | **Actions** | `samsung_tizen_local.kill_app` | Force-close a running app by `app_id` |
+
+### Bundled Dashboard Card (`custom:samsung-tizen-local-card`)
+
+No manual Lovelace resource configuration is required — the card is registered automatically when the integration loads.
+
+1. Open any Home Assistant dashboard → **Edit Dashboard** → **Add Card** → search for **Samsung Tizen Local**.
+2. Pick your TV `media_player` entity and optionally reorder or toggle any of the 5 sections (`tv`, `soundbar`, `apps`, `remote`, `settings`).
+3. Click **Download Logos** inside the card (or press the **Download app logos** button entity) to fetch crisp public PNG icons for your installed apps into `/config/samsung_tizen_local/apps/` *(served at `/samsung_tizen_local_logos/`, keeping `/config/www/` clean)*. Drop your own `.png` / `.webp` / `.svg` files named after the app slug (e.g. `netflix.png`) or `app_id` into that folder to override any logo — existing user files are never overwritten.
+
+```yaml
+type: custom:samsung-tizen-local-card
+entity: media_player.living_room_tv
+sections:
+  - tv
+  - soundbar
+  - apps
+  - remote
+  - settings
+```
 
 ### Quick Automation Examples
 
