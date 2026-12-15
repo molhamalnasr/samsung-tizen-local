@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import types
 from enum import IntFlag, StrEnum
@@ -39,6 +40,13 @@ def _install_homeassistant_stubs() -> None:
     class HomeAssistant:
         def __init__(self) -> None:
             self.data: dict[str, Any] = {}
+            self.config = types.SimpleNamespace(
+                path=lambda *parts: str(Path("/tmp/ha_test_config", *parts))
+            )
+            self.http = types.SimpleNamespace(
+                _static_paths=[],
+                async_register_static_paths=self._async_register_static_paths,
+            )
             self.services = types.SimpleNamespace(
                 _registered={},
                 has_service=lambda d, s: (d, s) in self.services._registered,
@@ -46,6 +54,9 @@ def _install_homeassistant_stubs() -> None:
                     (d, s), h
                 ),
             )
+
+        async def _async_register_static_paths(self, configs: list[Any]) -> None:
+            self.http._static_paths.extend(configs)
 
         def async_create_task(self, coro: Any) -> Any:
             import asyncio
@@ -61,7 +72,20 @@ def _install_homeassistant_stubs() -> None:
 
     core_mod.HomeAssistant = HomeAssistant
     core_mod.ServiceCall = ServiceCall
+    core_mod.callback = lambda func: func
     sys.modules["homeassistant.core"] = core_mod
+
+    # util
+    util_mod = types.ModuleType("homeassistant.util")
+
+    def _slugify(text: str | None) -> str:
+        if not text:
+            return ""
+        cleaned = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+        return cleaned
+
+    util_mod.slugify = _slugify
+    sys.modules["homeassistant.util"] = util_mod
 
     # exceptions
     exc_mod = types.ModuleType("homeassistant.exceptions")
@@ -143,7 +167,10 @@ def _install_homeassistant_stubs() -> None:
     sys.modules["homeassistant.helpers.config_validation"] = cv_mod
 
     er_mod = types.ModuleType("homeassistant.helpers.entity_registry")
-    er_mod.async_get = lambda hass: types.SimpleNamespace(async_get=lambda _eid: None)
+    er_mod.async_get = lambda hass: types.SimpleNamespace(
+        async_get=lambda _eid: None,
+        async_get_entity_id=lambda _domain, _platform, _uid: None,
+    )
     helpers_mod.entity_registry = er_mod
     sys.modules["homeassistant.helpers.entity_registry"] = er_mod
 
@@ -337,6 +364,71 @@ def _install_homeassistant_stubs() -> None:
 
     diag_mod.async_redact_data = _redact
     sys.modules["homeassistant.components.diagnostics"] = diag_mod
+
+    frontend_mod = types.ModuleType("homeassistant.components.frontend")
+
+    def _add_extra_js_url(hass: Any, url: str) -> None:
+        hass.data.setdefault("_extra_js_urls", []).append(url)
+
+    frontend_mod.add_extra_js_url = _add_extra_js_url
+    comp_mod.frontend = frontend_mod
+    sys.modules["homeassistant.components.frontend"] = frontend_mod
+
+    http_mod = types.ModuleType("homeassistant.components.http")
+
+    class StaticPathConfig:
+        def __init__(self, url_path: str, path: str, cache_headers: bool = True) -> None:
+            self.url_path = url_path
+            self.path = path
+            self.cache_headers = cache_headers
+
+    http_mod.StaticPathConfig = StaticPathConfig
+    comp_mod.http = http_mod
+    sys.modules["homeassistant.components.http"] = http_mod
+
+    ws_mod = types.ModuleType("homeassistant.components.websocket_api")
+
+    def _async_register_command(hass: Any, command: Any) -> None:
+        hass.data.setdefault("_ws_commands", []).append(command)
+
+    ws_mod.async_register_command = _async_register_command
+
+    ws_conn_mod = types.ModuleType("homeassistant.components.websocket_api.connection")
+
+    class ActiveConnection:
+        def __init__(self) -> None:
+            self.results: list[tuple[int, Any]] = []
+            self.errors: list[tuple[int, str, str]] = []
+
+        def send_result(self, msg_id: int, result: Any = None) -> None:
+            self.results.append((msg_id, result))
+
+        def send_error(self, msg_id: int, code: str, message: str) -> None:
+            self.errors.append((msg_id, code, message))
+
+    ws_conn_mod.ActiveConnection = ActiveConnection
+
+    ws_dec_mod = types.ModuleType("homeassistant.components.websocket_api.decorators")
+
+    def _websocket_command(schema: dict[Any, Any]) -> Any:
+        def _decorator(func: Any) -> Any:
+            func._ws_schema = schema
+            return func
+
+        return _decorator
+
+    def _async_response(func: Any) -> Any:
+        return func
+
+    ws_dec_mod.websocket_command = _websocket_command
+    ws_dec_mod.async_response = _async_response
+
+    ws_mod.connection = ws_conn_mod
+    ws_mod.decorators = ws_dec_mod
+    comp_mod.websocket_api = ws_mod
+    sys.modules["homeassistant.components.websocket_api"] = ws_mod
+    sys.modules["homeassistant.components.websocket_api.connection"] = ws_conn_mod
+    sys.modules["homeassistant.components.websocket_api.decorators"] = ws_dec_mod
 
     # voluptuous stub if missing
     if "voluptuous" not in sys.modules:
