@@ -32,13 +32,20 @@
 
 ## Screenshots
 
-| Home Assistant Integration Overview | On-TV 60s Pair Mode |
+| On-TV 60s Pair Mode | On-TV Agent (Paired & Running) |
 | :---: | :---: |
-| ![Home Assistant Integration Overview](./docs/images/ha-integration-overview.png) | ![On-TV 60s Pair Mode](./docs/images/tv-pair-mode.png) |
+| ![On-TV 60s Pair Mode](./docs/images/tv-pair-mode.png) | ![On-TV Agent Paired](./docs/images/tv-agent-paired.png) |
 
 | TV Device Controls & Diagnostics | Linked Q-Series Soundbar Controls |
 | :---: | :---: |
 | ![TV Device Controls](./docs/images/ha-tv-device.png) | ![Soundbar Device Controls](./docs/images/ha-soundbar-device.png) |
+
+<details>
+<summary>Home Assistant Integration Overview</summary>
+
+![Home Assistant Integration Overview](./docs/images/ha-integration-overview.png)
+
+</details>
 
 ---
 
