@@ -147,6 +147,20 @@ function readAgentVersion(configXmlPath) {
     }
 }
 
+function readUiAppId(configXmlPath, pkgId) {
+    var xmlPath = configXmlPath || path.join(__dirname, "..", "config.xml");
+    try {
+        if (fs.existsSync(xmlPath)) {
+            var raw = fs.readFileSync(xmlPath, "utf8");
+            var match = /<tizen:application\b[^>]*\bid="([^"]+)"/.exec(raw);
+            if (match && match[1]) {
+                return String(match[1]);
+            }
+        }
+    } catch (e) { }
+    return (pkgId || DEFAULT_PKG_ID) + ".SamsungTizenLocalAgent";
+}
+
 function readJsonFile(filePath) {
     try {
         if (!fs.existsSync(filePath)) {
@@ -297,6 +311,7 @@ function createAgent(options) {
     }
     var startedAt = Date.now();
     var agentVersion = opts.agentVersion || readAgentVersion(opts.configXmlPath);
+    var uiAppId = opts.uiAppId || readUiAppId(opts.configXmlPath, resolvePkgId(opts.tizenApi));
     var server = null;
     var wsHandler = null;
     var watcher = null;
@@ -310,6 +325,191 @@ function createAgent(options) {
         attempts: 0,
         timer: null
     };
+    var displayState = {
+        active: false,
+        mode: null,
+        seq: 0,
+        id: null,
+        title: "",
+        message: "",
+        severity: "info",
+        image_url: null,
+        cameras: [],
+        caption: "",
+        duration_s: 0,
+        expiresAt: 0,
+        updatedAt: 0,
+        timer: null
+    };
+
+    function clearDisplayTimer() {
+        if (displayState.timer) {
+            clearTimeout(displayState.timer);
+            displayState.timer = null;
+        }
+    }
+
+    function normalizeSeverity(raw) {
+        var s = typeof raw === "string" ? raw.toLowerCase() : "";
+        if (s === "success" || s === "warning" || s === "alert" || s === "info") {
+            return s;
+        }
+        return "info";
+    }
+
+    function sanitizeCameras(rawList) {
+        var out = [];
+        var i;
+        var item;
+        if (!Array.isArray(rawList)) {
+            return out;
+        }
+        for (i = 0; i < rawList.length && out.length < 4; i += 1) {
+            item = rawList[i];
+            if (!item || typeof item !== "object") {
+                continue;
+            }
+            if (!item.stream_url && !item.snapshot_url) {
+                continue;
+            }
+            out.push({
+                title: item.title ? String(item.title) : ("Camera " + (out.length + 1)),
+                stream_url: item.stream_url ? String(item.stream_url) : null,
+                snapshot_url: item.snapshot_url ? String(item.snapshot_url) : null,
+                refresh_ms: typeof item.refresh_ms === "number" && item.refresh_ms >= 250
+                    ? Math.floor(item.refresh_ms)
+                    : 1000
+            });
+        }
+        return out;
+    }
+
+    function getDisplayPublicState() {
+        var now = Date.now();
+        if (displayState.active && displayState.expiresAt > 0 && now >= displayState.expiresAt) {
+            clearDisplay("expired");
+        }
+        return {
+            active: displayState.active,
+            mode: displayState.mode,
+            seq: displayState.seq,
+            id: displayState.id,
+            title: displayState.title,
+            message: displayState.message,
+            severity: displayState.severity,
+            image_url: displayState.image_url,
+            cameras: displayState.cameras,
+            caption: displayState.caption,
+            duration_s: displayState.duration_s,
+            remaining_s: (displayState.active && displayState.expiresAt > 0)
+                ? Math.max(0, Math.ceil((displayState.expiresAt - now) / 1000))
+                : 0,
+            updated_at: displayState.updatedAt
+        };
+    }
+
+    function scheduleDisplayExpiry(durationSec) {
+        clearDisplayTimer();
+        var secs = typeof durationSec === "number" && isFinite(durationSec) ? durationSec : 0;
+        if (secs > 0) {
+            displayState.duration_s = secs;
+            displayState.expiresAt = Date.now() + Math.round(secs * 1000);
+            displayState.timer = setTimeout(function () {
+                clearDisplay("expired");
+            }, Math.round(secs * 1000));
+            if (displayState.timer && typeof displayState.timer.unref === "function") {
+                displayState.timer.unref();
+            }
+        } else {
+            displayState.duration_s = 0;
+            displayState.expiresAt = 0;
+        }
+    }
+
+    function clearDisplay(reason) {
+        var wasActive = displayState.active;
+        var prevId = displayState.id;
+        clearDisplayTimer();
+        displayState.active = false;
+        displayState.mode = null;
+        displayState.id = null;
+        displayState.title = "";
+        displayState.message = "";
+        displayState.severity = "info";
+        displayState.image_url = null;
+        displayState.cameras = [];
+        displayState.caption = "";
+        displayState.duration_s = 0;
+        displayState.expiresAt = 0;
+        displayState.updatedAt = Date.now();
+        displayState.seq += 1;
+        if (wasActive && wsHandler) {
+            wsHandler.broadcastJson({
+                v: 1,
+                type: "display_closed",
+                reason: reason || "cleared",
+                id: prevId,
+                seq: displayState.seq,
+                ts: displayState.updatedAt
+            });
+        }
+        return getDisplayPublicState();
+    }
+
+    function showDisplay(params) {
+        var p = params || {};
+        var mode = p.mode === "camera" ? "camera" : "message";
+        displayState.active = true;
+        displayState.mode = mode;
+        displayState.id = p.id ? String(p.id) : null;
+        displayState.title = p.title ? String(p.title) : "";
+        displayState.message = p.message ? String(p.message) : "";
+        displayState.severity = normalizeSeverity(p.severity);
+        displayState.image_url = p.image_url ? String(p.image_url) : null;
+        displayState.cameras = mode === "camera" ? sanitizeCameras(p.cameras) : [];
+        displayState.caption = p.caption ? String(p.caption) : "";
+        displayState.updatedAt = Date.now();
+        displayState.seq += 1;
+        scheduleDisplayExpiry(typeof p.duration === "number" ? p.duration : 0);
+        return getDisplayPublicState();
+    }
+
+    function updateDisplay(params) {
+        var p = params || {};
+        if (!displayState.active) {
+            if (p.create_if_inactive) {
+                return showDisplay(p);
+            }
+            return null;
+        }
+        if (p.id && displayState.id && String(p.id) !== displayState.id) {
+            return null;
+        }
+        if (typeof p.title === "string") {
+            displayState.title = p.title;
+        }
+        if (typeof p.message === "string") {
+            displayState.message = p.message;
+        }
+        if (typeof p.severity === "string") {
+            displayState.severity = normalizeSeverity(p.severity);
+        }
+        if (typeof p.image_url === "string") {
+            displayState.image_url = p.image_url || null;
+        }
+        if (typeof p.caption === "string") {
+            displayState.caption = p.caption;
+        }
+        if (Array.isArray(p.cameras) && displayState.mode === "camera") {
+            displayState.cameras = sanitizeCameras(p.cameras);
+        }
+        if (typeof p.duration === "number") {
+            scheduleDisplayExpiry(p.duration);
+        }
+        displayState.updatedAt = Date.now();
+        displayState.seq += 1;
+        return getDisplayPublicState();
+    }
 
     function clearPairing() {
         if (pairingState.timer) {
@@ -486,6 +686,36 @@ function createAgent(options) {
             });
             return;
         }
+        if (cmd === "show_display") {
+            var shown = showDisplay(params);
+            if (params.launch_ui === false) {
+                replyOk({ display: shown, launched_ui: false });
+                return;
+            }
+            var targetUiAppId = params.ui_app_id ? String(params.ui_app_id) : uiAppId;
+            watcher.launchApp(targetUiAppId, {}, function (err) {
+                if (err) {
+                    replyOk({ display: shown, launched_ui: false, launch_error: err.message });
+                } else {
+                    replyOk({ display: shown, launched_ui: true });
+                }
+            });
+            return;
+        }
+        if (cmd === "update_display") {
+            var updated = updateDisplay(params);
+            if (!updated) {
+                replyOk({ updated: false, display: getDisplayPublicState() });
+                return;
+            }
+            replyOk({ updated: true, display: updated });
+            return;
+        }
+        if (cmd === "clear_display") {
+            var cleared = clearDisplay(params.reason || "cleared");
+            replyOk({ display: cleared });
+            return;
+        }
         replyErr("Unknown command: " + String(cmd));
     }
 
@@ -556,6 +786,15 @@ function createAgent(options) {
                 if (pathOnly === "/local-pair/unpair" && req.method === "POST") {
                     resetPairing();
                     sendJson(res, 200, { ok: true, paired: false });
+                    return;
+                }
+                if (pathOnly === "/local-display" && req.method === "GET") {
+                    sendJson(res, 200, { ok: true, display: getDisplayPublicState() });
+                    return;
+                }
+                if (pathOnly === "/local-display/dismiss" && req.method === "POST") {
+                    var dismissed = clearDisplay("dismissed");
+                    sendJson(res, 200, { ok: true, display: dismissed });
                     return;
                 }
             }
@@ -696,6 +935,7 @@ function createAgent(options) {
 
     function stop(cb) {
         clearPairing();
+        clearDisplayTimer();
         if (watcher) {
             watcher.stop();
         }

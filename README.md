@@ -24,6 +24,7 @@
 - **TV Settings Selects:** Change **Audio output** (TV Speaker, Optical, HDMI/Wi-Fi external speakers, read-only Q-Symphony `TV + Soundbar`), **Sound mode**, and **Picture mode** directly from Home Assistant.
 - **Linked Q-Series Soundbar & Q-Symphony (`:1516`):** Automatically discovers compatible local soundbars, exposes independent power/volume/mute/input/sound mode/codec controls even while the TV is off, and mirrors/delegates TV volume controls during Q-Symphony.
 - **Force-Kill Apps (`samsung_tizen_local.kill_app`):** Stop frozen or background apps directly from Home Assistant automations or scripts.
+- **Full-Screen TV Alerts, `notify` Entity & Live Camera Viewer:** Turn the existing On-TV Agent into a 10-foot notification & security monitor (zero extra TV apps needed). Send native `notify.send_message` or rich `show_message` alerts (with severity badges, optional camera snapshots or `media-source://` images, and live in-place `update_message`), or stream 1–4 Home Assistant `camera.*` entities / MJPEG URLs (`play_camera`) via short-lived token-authenticated local proxy endpoints — automatically returning to the previous app or HDMI input when closed.
 - **Bundled Zero-Config Dashboard Card (`custom:samsung-tizen-local-card`) & App Logos:** Automatically registered in Home Assistant's **Add Card** picker with a visual editor — combines TV power/volume/playback, **linked Q-Series Soundbar** controls, a visual **App Logo Grid** with 1-click **Download Logos** (and active-app force-kill), press-and-hold **D-Pad + Touchpad + TV Keyboard / Open URL** bar, and **TV Picture/Sound/Audio Output** selects in one reorderable card.
 - **Zero-Hassle Setup & Diagnostics:** Automatic **SSDP TV discovery** (with automatic IP updates), **Reauthentication** flow, **Two-Way Unpair**, **On-TV Agent `update` entity**, and **Download Diagnostics** with full secret/MAC redaction and a rolling contact log.
 - **Fast Standby Wake Recovery:** Wake-on-LAN triggers sub-second WS reconnect and IP Control backoff reset (`~3.4 s` full recovery on tested hardware).
@@ -44,6 +45,14 @@
 | Bundled Card — Remote, TV & Soundbar | Bundled Card — App Logos & TV Settings |
 | :---: | :---: |
 | ![Bundled Card — Remote, TV & Soundbar](./docs/images/ha-card-controls.png) | ![Bundled Card — App Logos & TV Settings](./docs/images/ha-card-apps-settings.png) |
+
+| Full-Screen TV Notification (`notify`) | Live-Updated Alert Card + Camera Snapshot |
+| :---: | :---: |
+| ![Full-Screen TV Notification](./docs/images/tv-notify-info.png) | ![Live-Updated Alert Card + Snapshot](./docs/images/tv-alert-image.png) |
+
+| Full-Screen Live Camera + Caption | 2×2 Multi-Camera Grid (`Left`/`Right` Zoom) |
+| :---: | :---: |
+| ![Full-Screen Live Camera](./docs/images/tv-camera-fullscreen.png) | ![2x2 Multi-Camera Grid](./docs/images/tv-camera-grid.png) |
 
 <details>
 <summary>Home Assistant Integration Overview</summary>
@@ -66,6 +75,7 @@
 | **TV Sound / Picture / Audio Output Selects** | ✅ | ❌ | ⚠️ Partial | ❌ |
 | **Local Q-Series Soundbar + Q-Symphony** | ✅ | ❌ | ⚠️ Cloud-only | ❌ |
 | **Keyboard Typing, Pointer & Key Sequences** | ✅ | ⚠️ Basic keys only | ❌ | ❌ |
+| **Full-Screen TV Alerts, `notify` & Live HA Cameras** | ✅ Built-in (`1–4` cam grid) | ❌ | ❌ | ❌ |
 | **Built-In Lovelace Card & App Logos** | ✅ Zero-config | ❌ | ❌ | ❌ |
 | **Protected by IP Allowlist + Bearer Token** | ✅ | ⚠️ Prompt only | Cloud OAuth | ❌ Unauthenticated LAN root bridge |
 
@@ -179,6 +189,7 @@ If you want local Soundbar and Q-Symphony control:
 | **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode** |
 | **TV** | `sensor` | **Active input**, **Foreground app**, **TV profile** |
 | **TV** | `binary_sensor` | **On-TV agent connected** *(with pairing status & hint)*, **IP Control connected** |
+| **TV** | `notify` | **Notifications** *(native `notify.send_message` full-screen TV alerts)* |
 | **TV** | `update` | **On-TV agent** *(tracks installed TV agent version vs integration release)* |
 | **Soundbar** *(optional)* | `media_player` | Independent Power, Volume, Mute, Input source, Sound mode *(works while TV is off)* |
 | **Soundbar** *(optional)* | `select` | **Sound mode** *(auto-narrows to `Adaptive Sound` / `Game` in Q-Symphony)*, **Input source** |
@@ -187,6 +198,8 @@ If you want local Soundbar and Q-Symphony control:
 | **Actions** | `samsung_tizen_local.send_text` | Type UTF-8 text into the TV's currently open on-screen keyboard |
 | **Actions** | `samsung_tizen_local.send_keys` / `hold_key` | Send key sequences (with repeats, delay, or hold) or press-and-hold a single key |
 | **Actions** | `samsung_tizen_local.pointer` | Move, left/right click, or scroll the TV's mouse pointer |
+| **Actions** | `samsung_tizen_local.show_message` / `update_message` | Show a full-screen TV alert (with optional snapshot/image) and live-update text/caption in place without relaunching |
+| **Actions** | `samsung_tizen_local.play_camera` / `dismiss_display` | Stream 1–4 Home Assistant cameras (or direct MJPEG/JPEG URLs) full-screen or in a 2×2 grid with auto-restore |
 | **Actions** | `samsung_tizen_local.kill_app` | Force-close a running app by `app_id` |
 
 ### Bundled Dashboard Card (`custom:samsung-tizen-local-card`)
@@ -228,6 +241,35 @@ target:
 data:
   media_player_entity_id: media_player.living_room_tv
   message: "The washing machine has finished."
+```
+
+```yaml
+# Show a doorbell alert with a live camera snapshot, then auto-return to what you were watching
+action: samsung_tizen_local.show_message
+target:
+  entity_id: media_player.living_room_tv
+data:
+  title: "Front Doorbell"
+  message: "Someone is at the front door."
+  severity: alert
+  camera_entity_id: camera.front_door
+  duration: 15
+  message_id: doorbell
+  restore_source: true
+```
+
+```yaml
+# Stream up to 4 Home Assistant cameras in a live full-screen or 2x2 grid
+action: samsung_tizen_local.play_camera
+target:
+  entity_id: media_player.living_room_tv
+data:
+  camera_entity_id:
+    - camera.front_door
+    - camera.driveway
+  caption: "Motion detected outside"
+  duration: 30
+  restore_source: true
 ```
 
 ```yaml

@@ -102,6 +102,11 @@
         "name": "Download app logos"
       }
     },
+    "notify": {
+      "tv_notify": {
+        "name": "Notifications"
+      }
+    },
     "update": {
       "on_tv_agent": {
         "name": "On-TV agent"

@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
+from .camera_proxy import async_setup_camera_proxy
 from .const import (
     CONF_AGENT_APP_ID,
     CONF_AGENT_PORT,
@@ -79,6 +80,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    async_setup_camera_proxy(hass)
     await async_setup_frontend(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -258,3 +260,118 @@ def _register_services(hass: HomeAssistant) -> None:
                 )
 
         hass.services.async_register(DOMAIN, "open_url", handle_open_url, schema=url_schema)
+
+    if not hass.services.has_service(DOMAIN, "show_message"):
+        show_msg_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("message"): cv.string,
+                vol.Optional("title"): cv.string,
+                vol.Optional("severity", default="info"): vol.In(
+                    ["info", "success", "warning", "alert"]
+                ),
+                vol.Optional("duration", default=12.0): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=300.0)
+                ),
+                vol.Optional("image_url"): cv.string,
+                vol.Optional("camera_entity_id"): cv.string,
+                vol.Optional("message_id"): cv.string,
+                vol.Optional("restore_source", default=True): cv.boolean,
+            }
+        )
+
+        async def handle_show_message(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_show_message(
+                    call.data["message"],
+                    title=call.data.get("title"),
+                    severity=call.data["severity"],
+                    duration=call.data["duration"],
+                    image_url=call.data.get("image_url"),
+                    camera_entity_id=call.data.get("camera_entity_id"),
+                    message_id=call.data.get("message_id"),
+                    restore_source=call.data["restore_source"],
+                )
+
+        hass.services.async_register(
+            DOMAIN, "show_message", handle_show_message, schema=show_msg_schema
+        )
+
+    if not hass.services.has_service(DOMAIN, "update_message"):
+        update_msg_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Optional("message"): cv.string,
+                vol.Optional("title"): cv.string,
+                vol.Optional("severity"): vol.In(["info", "success", "warning", "alert"]),
+                vol.Optional("image_url"): cv.string,
+                vol.Optional("camera_entity_id"): cv.string,
+                vol.Optional("caption"): cv.string,
+                vol.Optional("duration"): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=600.0)),
+                vol.Optional("message_id"): cv.string,
+            }
+        )
+
+        async def handle_update_message(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_update_message(
+                    message=call.data.get("message"),
+                    title=call.data.get("title"),
+                    severity=call.data.get("severity"),
+                    image_url=call.data.get("image_url"),
+                    camera_entity_id=call.data.get("camera_entity_id"),
+                    caption=call.data.get("caption"),
+                    duration=call.data.get("duration"),
+                    message_id=call.data.get("message_id"),
+                )
+
+        hass.services.async_register(
+            DOMAIN, "update_message", handle_update_message, schema=update_msg_schema
+        )
+
+    if not hass.services.has_service(DOMAIN, "play_camera"):
+        play_cam_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Optional("camera_entity_id"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("stream_url"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("snapshot_url"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("title"): cv.string,
+                vol.Optional("caption"): cv.string,
+                vol.Optional("duration", default=30.0): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=600.0)
+                ),
+                vol.Optional("refresh_interval", default=1.0): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.25, max=10.0)
+                ),
+                vol.Optional("restore_source", default=True): cv.boolean,
+            }
+        )
+
+        async def handle_play_camera(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_play_camera(
+                    camera_entity_ids=call.data.get("camera_entity_id"),
+                    stream_url=call.data.get("stream_url"),
+                    snapshot_url=call.data.get("snapshot_url"),
+                    title=call.data.get("title"),
+                    caption=call.data.get("caption"),
+                    duration=call.data["duration"],
+                    refresh_interval=call.data["refresh_interval"],
+                    restore_source=call.data["restore_source"],
+                )
+
+        hass.services.async_register(
+            DOMAIN, "play_camera", handle_play_camera, schema=play_cam_schema
+        )
+
+    if not hass.services.has_service(DOMAIN, "dismiss_display"):
+        dismiss_schema = vol.Schema({**target_fields})
+
+        async def handle_dismiss_display(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_dismiss_display()
+
+        hass.services.async_register(
+            DOMAIN, "dismiss_display", handle_dismiss_display, schema=dismiss_schema
+        )

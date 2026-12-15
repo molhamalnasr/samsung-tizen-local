@@ -20,6 +20,11 @@
         "default": "mdi:image-sync"
       }
     },
+    "notify": {
+      "tv_notify": {
+        "default": "mdi:message-badge"
+      }
+    },
     "update": {
       "on_tv_agent": {
         "default": "mdi:package-up"
@@ -44,6 +49,18 @@
     },
     "pointer": {
       "service": "mdi:cursor-default-click"
+    },
+    "show_message": {
+      "service": "mdi:message-alert"
+    },
+    "update_message": {
+      "service": "mdi:message-draw"
+    },
+    "play_camera": {
+      "service": "mdi:cctv"
+    },
+    "dismiss_display": {
+      "service": "mdi:close-circle-outline"
     }
   }
 }

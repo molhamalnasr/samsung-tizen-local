@@ -76,4 +76,13 @@ OFFICIAL_YOUTUBE_APP_IDS = (
 )
 DEFAULT_TIZENTUBE_APP_ID = "xvvl3S1TT1.TizenTubeStandalone"
 
-PLATFORMS = ["media_player", "remote", "select", "binary_sensor", "sensor", "button", "update"]
+PLATFORMS = [
+    "media_player",
+    "remote",
+    "select",
+    "binary_sensor",
+    "sensor",
+    "button",
+    "notify",
+    "update",
+]

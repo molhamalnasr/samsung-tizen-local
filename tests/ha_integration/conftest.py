@@ -45,7 +45,9 @@ def _install_homeassistant_stubs() -> None:
             )
             self.http = types.SimpleNamespace(
                 _static_paths=[],
+                _views=[],
                 async_register_static_paths=self._async_register_static_paths,
+                register_view=lambda view: self.http._views.append(view),
             )
             self.services = types.SimpleNamespace(
                 _registered={},
@@ -186,6 +188,16 @@ def _install_homeassistant_stubs() -> None:
     ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
     ep_mod.AddEntitiesCallback = Any
     sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
+
+    net_mod = types.ModuleType("homeassistant.helpers.network")
+
+    class NoURLAvailableError(Exception):
+        pass
+
+    net_mod.NoURLAvailableError = NoURLAvailableError
+    net_mod.get_url = lambda hass, **kwargs: "http://192.0.2.50:8123"
+    helpers_mod.network = net_mod
+    sys.modules["homeassistant.helpers.network"] = net_mod
 
     uc_mod = types.ModuleType("homeassistant.helpers.update_coordinator")
 
@@ -340,6 +352,32 @@ def _install_homeassistant_stubs() -> None:
     btn_mod.ButtonEntity = ButtonEntity
     sys.modules["homeassistant.components.button"] = btn_mod
 
+    notify_mod = types.ModuleType("homeassistant.components.notify")
+
+    class NotifyEntityFeature(IntFlag):
+        TITLE = 1
+
+    class NotifyEntity:
+        pass
+
+    notify_mod.NotifyEntityFeature = NotifyEntityFeature
+    notify_mod.NotifyEntity = NotifyEntity
+    comp_mod.notify = notify_mod
+    sys.modules["homeassistant.components.notify"] = notify_mod
+
+    cam_mod = types.ModuleType("homeassistant.components.camera")
+
+    async def _default_get_image(hass: Any, entity_id: str, timeout: int = 10) -> Any:
+        return types.SimpleNamespace(content=b"\xff\xd8\xff\xd9", content_type="image/jpeg")
+
+    async def _default_get_mjpeg(hass: Any, request: Any, entity_id: str) -> Any:
+        return None
+
+    cam_mod.async_get_image = _default_get_image
+    cam_mod.async_get_mjpeg_stream = _default_get_mjpeg
+    comp_mod.camera = cam_mod
+    sys.modules["homeassistant.components.camera"] = cam_mod
+
     upd_mod = types.ModuleType("homeassistant.components.update")
 
     class UpdateEntity:
@@ -382,7 +420,13 @@ def _install_homeassistant_stubs() -> None:
             self.path = path
             self.cache_headers = cache_headers
 
+    class HomeAssistantView:
+        url: str = ""
+        name: str = ""
+        requires_auth: bool = True
+
     http_mod.StaticPathConfig = StaticPathConfig
+    http_mod.HomeAssistantView = HomeAssistantView
     comp_mod.http = http_mod
     sys.modules["homeassistant.components.http"] = http_mod
 

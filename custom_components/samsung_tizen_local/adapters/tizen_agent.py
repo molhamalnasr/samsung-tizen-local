@@ -355,3 +355,15 @@ class TizenAgentClient:
     async def async_kill_app(self, app_id: str) -> int:
         res = await self.async_call("kill_app", {"app_id": app_id})
         return int(res.get("killed_contexts") or 0)
+
+    async def async_show_display(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Show a full-screen alert message or live camera grid in the On-TV Agent UI."""
+        return await self.async_call("show_display", payload, timeout=8.0)
+
+    async def async_update_display(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Live-update an active alert message or camera caption in place."""
+        return await self.async_call("update_display", payload, timeout=5.0)
+
+    async def async_clear_display(self, *, reason: str = "cleared") -> dict[str, Any]:
+        """Dismiss any active alert message or camera view on the TV."""
+        return await self.async_call("clear_display", {"reason": reason}, timeout=5.0)
