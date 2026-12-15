@@ -616,10 +616,202 @@ function testPairModeFlow() {
     });
 }
 
+function testPlaybackAndAppControl() {
+    var watcherLib = require(path.join(SERVICE_DIR, "watcher.js"));
+
+    // 1. Interrupt line counting & classification across known Samsung SoC families
+    var sampleDv = [
+        "           CPU0       CPU1       CPU2       CPU3",
+        " 42:        100        200        300        400   GIC-0  sdp_dv",
+        " 43:        999          0          0          0   GIC-0  sdp_dvx"
+    ];
+    assert.strictEqual(watcherLib.countInterruptLine(sampleDv, "sdp_dv"), 1000);
+    assert.strictEqual(watcherLib.detectDecoderLine(sampleDv), "sdp_dv");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_dv", 50, 0), "playing");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_dv", 24, 0), "paused");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_dv", 0, 0), "none");
+
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_ovde", 60, 0), "playing");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_ovde", 0, 45), "paused");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_ovde", 0, 0), "none");
+
+    var sampleDvde = [
+        "           CPU0       CPU1       CPU2       CPU3",
+        " 57:        100          0          0          0   GIC 72 Edge a40000.sdp_mfc",
+        " 60:        250        250          0          0   GIC 123 Edge 800000.sdp_dvde"
+    ];
+    assert.strictEqual(watcherLib.detectDecoderLine(sampleDvde), "sdp_dvde");
+    assert.strictEqual(watcherLib.countInterruptLine(sampleDvde, "sdp_dvde"), 500);
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_dvde", 30, 0), "playing");
+    assert.strictEqual(watcherLib.classifyPlayback("sdp_dvde", 0, 0), "none");
+
+    assert.strictEqual(watcherLib.isIgnoredAppId("org.tizen.browser"), false);
+    assert.strictEqual(watcherLib.isIgnoredAppId("org.tizen.volume"), true);
+    assert.strictEqual(watcherLib.classifyPlayback("imvq-mfc-dec", 25, 0), "playing");
+    assert.strictEqual(watcherLib.classifyPlayback("imvq-mfc-dec", 0, 0), "paused");
+
+    // 2. End-to-end playback_changed WS push, probe_interrupts RPC, app_control_data, and version
+    return new Promise(function (resolve, reject) {
+        var launchedAppControls = [];
+        var irqCount = 1000;
+        var irqStep = 50;
+        var mockRest = http.createServer(function (req, res) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+                device: { PowerState: "on", name: "Test TV", model: "19_MUSEM_QTV", modelName: "GQ55Q70R" }
+            }));
+        });
+        mockRest.listen(0, "127.0.0.1", function () {
+            var restPort = mockRest.address().port;
+            var token = "b".repeat(64);
+            var mockTizen = {
+                ApplicationControl: function (op, uri, mime, cat, data) {
+                    this.operation = op;
+                    this.uri = uri;
+                    this.data = data;
+                },
+                ApplicationControlData: function (key, value) {
+                    this.key = key;
+                    this.value = value;
+                },
+                application: {
+                    getAppsContext: function (ok) { ok([]); },
+                    launchAppControl: function (ctrl, appId, ok) {
+                        launchedAppControls.push({ appId: appId, ctrl: ctrl });
+                        ok();
+                    }
+                }
+            };
+            var agent = agentLib.createAgent({
+                bindHost: "127.0.0.1",
+                tizenApi: mockTizen,
+                playbackPollMs: 40,
+                readInterrupts: function () {
+                    irqCount += irqStep;
+                    return [
+                        "           CPU0       CPU1",
+                        " 42: " + irqCount + " 0 GIC-0 sdp_dv"
+                    ].join("\n");
+                },
+                config: {
+                    port: 0,
+                    token: token,
+                    allowed_ips: ["127.0.0.1"],
+                    poll_interval_ms: 50,
+                    rest_base_url: "http://127.0.0.1:" + restPort
+                }
+            });
+
+            agent.start(function (err) {
+                if (err) return reject(err);
+                var port = agent.getPort();
+                var wsClient = null;
+                var sawPlaying = false;
+
+                function waitForPlaybackEvent(deadlineMs) {
+                    if (Date.now() > deadlineMs) {
+                        return Promise.reject(new Error("Timed out waiting for playback_changed"));
+                    }
+                    return wsClient.nextMessage(1000).then(function (msg) {
+                        if (msg.type === "playback_changed" && msg.playback && msg.playback.state === "playing") {
+                            sawPlaying = true;
+                            return msg;
+                        }
+                        return waitForPlaybackEvent(deadlineMs);
+                    });
+                }
+
+                httpRequest(port, "/health", { Authorization: "Bearer " + token })
+                    .then(function (r) {
+                        var health = JSON.parse(r.body);
+                        assert.strictEqual(health.ok, true);
+                        assert(typeof health.version === "string" && health.version.length >= 5, "health must include config.xml version");
+                        return connectWs(port, token);
+                    })
+                    .then(function (c) {
+                        wsClient = c;
+                        return wsClient.nextMessage(2000);
+                    })
+                    .then(function (snap) {
+                        assert.strictEqual(snap.type, "state_snapshot");
+                        assert(typeof snap.version === "string" && snap.version.length >= 5);
+                        return waitForPlaybackEvent(Date.now() + 2500);
+                    })
+                    .then(function () {
+                        assert.strictEqual(sawPlaying, true);
+                        wsClient.sendJson({ id: "pi1", cmd: "probe_interrupts" });
+                        return wsClient.nextMessage(2000);
+                    })
+                    .then(function (res) {
+                        while (res.type !== "rpc_result") {
+                            return wsClient.nextMessage(2000);
+                        }
+                        return res;
+                    })
+                    .then(function (res) {
+                        assert.strictEqual(res.ok, true);
+                        assert.strictEqual(res.result.available, true);
+                        assert.strictEqual(res.result.line, "sdp_dv");
+                        assert(res.result.entries.length >= 1);
+
+                        wsClient.sendJson({
+                            id: "la1",
+                            cmd: "launch_app",
+                            params: {
+                                app_id: "xvvl3S1TT1.TizenTubeStandalone",
+                                app_control_data: [
+                                    { key: "module", value: ["{\"args\":\"v=dQw4w9WgXcQ\"}"] }
+                                ]
+                            }
+                        });
+                        return wsClient.nextMessage(2000);
+                    })
+                    .then(function (res) {
+                        while (res.type !== "rpc_result") {
+                            return wsClient.nextMessage(2000);
+                        }
+                        return res;
+                    })
+                    .then(function (res) {
+                        assert.strictEqual(res.ok, true);
+                        assert.strictEqual(launchedAppControls.length, 1);
+                        assert.strictEqual(launchedAppControls[0].appId, "xvvl3S1TT1.TizenTubeStandalone");
+                        assert.strictEqual(
+                            launchedAppControls[0].ctrl.operation,
+                            "http://tizen.org/appcontrol/operation/view"
+                        );
+                        assert.strictEqual(launchedAppControls[0].ctrl.data[0].key, "module");
+                        assert.strictEqual(
+                            launchedAppControls[0].ctrl.data[0].value[0],
+                            "{\"args\":\"v=dQw4w9WgXcQ\"}"
+                        );
+
+                        wsClient.close();
+                        agent.stop(function () {
+                            mockRest.close(function () {
+                                console.log("PASS: TV Agent playback IRQ, version & appControl tests");
+                                resolve();
+                            });
+                        });
+                    })
+                    .catch(function (testErr) {
+                        if (wsClient) wsClient.close();
+                        agent.stop(function () {
+                            mockRest.close(function () {
+                                reject(testErr);
+                            });
+                        });
+                    });
+            });
+        });
+    });
+}
+
 checkEs5StaticGuard();
 testLoadConfigPrecedence();
 testPairModeFlow()
     .then(runIntegrationTests)
+    .then(testPlaybackAndAppControl)
     .catch(function (err) {
         console.error("FAIL:", err);
         process.exit(1);

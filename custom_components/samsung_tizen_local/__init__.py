@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_NAME
+from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, CONF_NAME
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_AGENT_APP_ID,
@@ -49,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = SamsungTizenCoordinator(
         hass,
+        config_entry=entry,
         host=data[CONF_HOST],
         name=data.get(CONF_NAME, DEFAULT_NAME),
         mac=data.get(CONF_MAC, ""),
@@ -93,23 +94,165 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
+def _resolve_target_coordinators(
+    hass: HomeAssistant, call: ServiceCall
+) -> list[SamsungTizenCoordinator]:
+    """Resolve target coordinators from entity_id target, optional host, or all entries."""
+    coordinators: dict[str, SamsungTizenCoordinator] = hass.data.get(DOMAIN, {})
+    if not coordinators:
+        return []
+
+    raw_entity_ids = call.data.get(ATTR_ENTITY_ID)
+    if raw_entity_ids:
+        entity_ids = [raw_entity_ids] if isinstance(raw_entity_ids, str) else list(raw_entity_ids)
+        registry = er.async_get(hass)
+        matched: list[SamsungTizenCoordinator] = []
+        seen: set[str] = set()
+        for ent_id in entity_ids:
+            ent = registry.async_get(ent_id)
+            if ent and ent.config_entry_id and ent.config_entry_id in coordinators:
+                if ent.config_entry_id not in seen:
+                    seen.add(ent.config_entry_id)
+                    matched.append(coordinators[ent.config_entry_id])
+        if matched:
+            return matched
+
+    target_host: str | None = call.data.get("host")
+    if target_host:
+        return [coord for coord in coordinators.values() if coord.host == target_host]
+
+    return list(coordinators.values())
+
+
 def _register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, "kill_app"):
-        return
+    target_fields = {
+        vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
+        vol.Optional("host"): cv.string,
+    }
 
-    schema = vol.Schema(
-        {
-            vol.Required("app_id"): cv.string,
-            vol.Optional("host"): cv.string,
-        }
-    )
+    if not hass.services.has_service(DOMAIN, "kill_app"):
+        kill_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("app_id"): cv.string,
+            }
+        )
 
-    async def handle_kill_app(call: ServiceCall) -> None:
-        app_id: str = call.data["app_id"]
-        target_host: str | None = call.data.get("host")
-        coordinators: dict[str, Any] = hass.data.get(DOMAIN, {})
-        for coord in coordinators.values():
-            if target_host is None or coord.host == target_host:
+        async def handle_kill_app(call: ServiceCall) -> None:
+            app_id: str = call.data["app_id"]
+            for coord in _resolve_target_coordinators(hass, call):
                 await coord.async_kill_app(app_id)
 
-    hass.services.async_register(DOMAIN, "kill_app", handle_kill_app, schema=schema)
+        hass.services.async_register(DOMAIN, "kill_app", handle_kill_app, schema=kill_schema)
+
+    if not hass.services.has_service(DOMAIN, "send_keys"):
+        keys_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("keys"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("repeats", default=1): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=50)
+                ),
+                vol.Optional("delay", default=0.3): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=5.0)
+                ),
+                vol.Optional("hold", default=0.0): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=30.0)
+                ),
+            }
+        )
+
+        async def handle_send_keys(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_send_keys(
+                    call.data["keys"],
+                    repeats=call.data["repeats"],
+                    delay=call.data["delay"],
+                    hold=call.data["hold"],
+                )
+
+        hass.services.async_register(DOMAIN, "send_keys", handle_send_keys, schema=keys_schema)
+
+    if not hass.services.has_service(DOMAIN, "hold_key"):
+        hold_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("key"): cv.string,
+                vol.Optional("duration", default=1.0): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.1, max=30.0)
+                ),
+            }
+        )
+
+        async def handle_hold_key(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_hold_key(
+                    call.data["key"],
+                    duration=call.data["duration"],
+                )
+
+        hass.services.async_register(DOMAIN, "hold_key", handle_hold_key, schema=hold_schema)
+
+    if not hass.services.has_service(DOMAIN, "send_text"):
+        text_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("text"): cv.string,
+                vol.Optional("done", default=True): cv.boolean,
+            }
+        )
+
+        async def handle_send_text(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_send_text(
+                    call.data["text"],
+                    done=call.data["done"],
+                )
+
+        hass.services.async_register(DOMAIN, "send_text", handle_send_text, schema=text_schema)
+
+    if not hass.services.has_service(DOMAIN, "pointer"):
+        pointer_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Optional("dx", default=0): vol.Coerce(int),
+                vol.Optional("dy", default=0): vol.Coerce(int),
+                vol.Optional("click"): vol.In(["left", "right"]),
+                vol.Optional("scroll"): vol.In(["up", "down"]),
+                vol.Optional("steps", default=1): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=20)
+                ),
+            }
+        )
+
+        async def handle_pointer(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_pointer(
+                    dx=call.data["dx"],
+                    dy=call.data["dy"],
+                    click=call.data.get("click"),
+                    scroll=call.data.get("scroll"),
+                    steps=call.data["steps"],
+                )
+
+        hass.services.async_register(DOMAIN, "pointer", handle_pointer, schema=pointer_schema)
+
+    if not hass.services.has_service(DOMAIN, "open_url"):
+        url_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("url"): cv.string,
+                vol.Optional("app", default="auto"): vol.In(
+                    ["auto", "tizentube", "youtube", "browser"]
+                ),
+            }
+        )
+
+        async def handle_open_url(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_open_url(
+                    call.data["url"],
+                    app=call.data["app"],
+                )
+
+        hass.services.async_register(DOMAIN, "open_url", handle_open_url, schema=url_schema)

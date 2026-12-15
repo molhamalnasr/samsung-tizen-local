@@ -69,4 +69,11 @@ DEFAULT_PICTURE_MODES = ("Dynamic", "Standard", "Natural", "Movie", "FilmmakerMo
 DEFAULT_SOUND_MODES = ("Standard", "Adaptive Sound", "Amplify", "Optimized", "Movie")
 EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS = 60.0
 
-PLATFORMS = ["media_player", "remote", "select", "binary_sensor", "sensor"]
+OFFICIAL_YOUTUBE_APP_IDS = (
+    "111299001912",
+    "9Ur5IzDKqV.TizenYouTube",
+    "com.samsung.tv.cobalt-yt",
+)
+DEFAULT_TIZENTUBE_APP_ID = "xvvl3S1TT1.TizenTubeStandalone"
+
+PLATFORMS = ["media_player", "remote", "select", "binary_sensor", "sensor", "button", "update"]

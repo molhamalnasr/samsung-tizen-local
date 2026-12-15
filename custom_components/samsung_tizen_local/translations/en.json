@@ -10,6 +10,10 @@
           "mac": "MAC Address for Wake-on-LAN (optional, auto-detected)"
         }
       },
+      "ssdp_confirm": {
+        "title": "Set up discovered Samsung TV",
+        "description": "Found {name} at {host}. Make sure the TV is powered on and keep your remote handy to accept pairing prompts."
+      },
       "pair_ip_control": {
         "title": "Pair Consumer IP Control",
         "description": "Accept the on-screen Allow prompt on {host} to enable local power, volume, and HDMI control.",
@@ -50,6 +54,14 @@
           "soundbar_host": "Linked Samsung Soundbar IP (optional, :1516)",
           "soundbar_port": "Soundbar IP Control Port"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-pair Samsung Tizen TV",
+        "description": "Re-authorize Home Assistant on {host}. Keep your TV remote handy to accept the on-screen Allow prompt.",
+        "data": {
+          "re_pair_ip_control": "Re-pair Consumer IP Control (:1515 / :1516)",
+          "re_pair_ws": "Re-pair WebSocket Remote (:8002)"
+        }
       }
     },
     "error": {
@@ -64,7 +76,33 @@
     },
     "abort": {
       "already_configured": "This Samsung TV is already configured.",
+      "cannot_connect": "Could not reach the discovered Samsung TV on port 8001.",
+      "reauth_successful": "Re-pairing succeeded.",
       "reconfigure_successful": "Reconfiguration was successful."
+    }
+  },
+  "entity": {
+    "button": {
+      "open_home": {
+        "name": "Home screen"
+      },
+      "open_menu": {
+        "name": "Menu"
+      },
+      "open_sources": {
+        "name": "Sources"
+      },
+      "open_guide": {
+        "name": "Guide"
+      },
+      "open_channel_list": {
+        "name": "Channel list"
+      }
+    },
+    "update": {
+      "on_tv_agent": {
+        "name": "On-TV agent"
+      }
     }
   }
 }

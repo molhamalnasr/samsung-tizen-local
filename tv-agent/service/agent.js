@@ -133,6 +133,20 @@ function maskToken(token) {
     return token.slice(0, 6) + "...(" + token.length + " chars)";
 }
 
+function readAgentVersion(configXmlPath) {
+    var xmlPath = configXmlPath || path.join(__dirname, "..", "config.xml");
+    try {
+        if (!fs.existsSync(xmlPath)) {
+            return null;
+        }
+        var raw = fs.readFileSync(xmlPath, "utf8");
+        var match = /<widget\b[^>]*\bversion="([^"]+)"/.exec(raw);
+        return match && match[1] ? String(match[1]) : null;
+    } catch (e) {
+        return null;
+    }
+}
+
 function readJsonFile(filePath) {
     try {
         if (!fs.existsSync(filePath)) {
@@ -282,6 +296,7 @@ function createAgent(options) {
         cfgErr = validateConfig(cfg);
     }
     var startedAt = Date.now();
+    var agentVersion = opts.agentVersion || readAgentVersion(opts.configXmlPath);
     var server = null;
     var wsHandler = null;
     var watcher = null;
@@ -349,6 +364,9 @@ function createAgent(options) {
             tizenApi: opts.tizenApi,
             restBaseUrl: cfg.rest_base_url || "http://127.0.0.1:8001",
             pollIntervalMs: cfg.poll_interval_ms || 1000,
+            playbackPollMs: opts.playbackPollMs,
+            interruptsPath: opts.interruptsPath,
+            readInterrupts: opts.readInterrupts,
             onEvent: function (ev) {
                 if (wsHandler) {
                     wsHandler.broadcastJson(ev);
@@ -358,14 +376,16 @@ function createAgent(options) {
     }
 
     function buildStatePayload() {
-        var st = watcher ? watcher.getState() : { power: "unknown", foreground_app: null, running_apps: [], tv_info: null, ts: Date.now() };
+        var st = watcher ? watcher.getState() : { power: "unknown", foreground_app: null, running_apps: [], tv_info: null, playback: null, ts: Date.now() };
         return {
             ok: true,
             v: 1,
+            version: agentVersion,
             power: st.power,
             foreground_app: st.foreground_app,
             running_apps: st.running_apps,
             tv_info: st.tv_info,
+            playback: st.playback || null,
             ts: st.ts
         };
     }
@@ -374,6 +394,7 @@ function createAgent(options) {
         return {
             ok: true,
             v: 1,
+            version: agentVersion,
             node: process.version,
             uptime_s: Math.floor((Date.now() - startedAt) / 1000),
             ws_clients: wsHandler ? wsHandler.getClientCount() : 0,
@@ -416,6 +437,17 @@ function createAgent(options) {
             replyOk(watcher.probeCapabilities());
             return;
         }
+        if (cmd === "probe_interrupts") {
+            replyOk(watcher.probeInterrupts());
+            return;
+        }
+        if (cmd === "set_store_apps") {
+            var mapped = watcher.setStoreApps(params.apps);
+            watcher.pollOnce(function () {
+                replyOk({ mapped: mapped });
+            });
+            return;
+        }
         if (cmd === "list_apps") {
             watcher.listInstalledApps(function (err, apps) {
                 if (err) {
@@ -427,13 +459,21 @@ function createAgent(options) {
             return;
         }
         if (cmd === "launch_app") {
-            watcher.launchApp(params.app_id, function (err, res) {
-                if (err) {
-                    replyErr(err.message);
-                } else {
-                    replyOk(res);
+            watcher.launchApp(
+                params.app_id,
+                {
+                    operation: params.operation,
+                    uri: params.uri,
+                    app_control_data: params.app_control_data
+                },
+                function (err, res) {
+                    if (err) {
+                        replyErr(err.message);
+                    } else {
+                        replyOk(res);
+                    }
                 }
-            });
+            );
             return;
         }
         if (cmd === "kill_app") {
@@ -483,6 +523,7 @@ function createAgent(options) {
                     sendJson(res, 200, {
                         ok: true,
                         v: 1,
+                        version: agentVersion,
                         port: listeningPort,
                         node: process.version,
                         uptime_s: Math.floor((Date.now() - startedAt) / 1000),

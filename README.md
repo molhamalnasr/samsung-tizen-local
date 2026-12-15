@@ -15,12 +15,16 @@
 
 ## Features
 
-- **100% Local & Cloud-Free:** Zero dependency on SmartThings Cloud or external servers.
-- **Instant Running-App Telemetry:** On-TV `<tizen:service>` pushes foreground app changes over WebSocket within ~1 second and cleanly filters `source_list` to user-launchable apps.
+- **100% Local & Cloud-Free:** Zero dependency on SmartThings Cloud or external servers (`requirements: []`).
+- **Instant Running-App & Playback Telemetry:** On-TV `<tizen:service>` pushes foreground app changes over WebSocket within ~1 second, cleanly filters `source_list` to user-launchable apps, and reads real **`playing` / `paused`** video-decoder state via `/proc/interrupts` on supported SoCs so automations can react to movie play/pause without app cooperation.
+- **Built-In Local Media & TTS Casting (`play_media` & `browse_media`):** Cast Home Assistant Local Media, audio/video/images, and `tts.speak` announcements directly to the TV over UPnP `AVTransport:1` (`:9197`) — replacing the separate `DLNA Digital Media Renderer` integration — with automatic post-announcement app/HDMI restore (`announce: true`).
+- **Smart URL & YouTube Casting (`samsung_tizen_local.open_url`):** Send web links to Samsung Internet, or cast YouTube videos/Shorts/playlists/timestamps directly to **TizenTube** (100% locally via On-TV Agent `appControl`, zero cloud needed) or the **Official YouTube** app (DIAL + Lounge), automatically remembering the last-used YouTube app.
+- **Full Remote, Keyboard & Touchpad Actions:** Send key sequences with repeats/delays (`send_keys`), long-press keys (`hold_key`), type UTF-8 text into on-screen keyboards (`send_text`), control the TV mouse cursor/scroll wheel (`pointer`), and trigger quick TV screen buttons (`Home`, `Menu`, `Sources`, `Guide`, `Channel list`).
 - **Exact Volume, Mute & Input Control:** Uses Samsung IP Control (`:1515` / `:1516`) for direct `0–100` volume levels, mute state, and live HDMI/TV tuner switching with automatic UPnP (`:9197`) fallback.
 - **TV Settings Selects:** Change **Audio output** (TV Speaker, Optical, HDMI/Wi-Fi external speakers, read-only Q-Symphony `TV + Soundbar`), **Sound mode**, and **Picture mode** directly from Home Assistant.
 - **Linked Q-Series Soundbar & Q-Symphony (`:1516`):** Automatically discovers compatible local soundbars, exposes independent power/volume/mute/input/sound mode/codec controls even while the TV is off, and mirrors/delegates TV volume controls during Q-Symphony.
 - **Force-Kill Apps (`samsung_tizen_local.kill_app`):** Stop frozen or background apps directly from Home Assistant automations or scripts.
+- **Zero-Hassle Setup & Diagnostics:** Automatic **SSDP TV discovery** (with automatic IP updates), **Reauthentication** flow, **Two-Way Unpair**, **On-TV Agent `update` entity**, and **Download Diagnostics** with full secret/MAC redaction and a rolling contact log.
 - **Fast Standby Wake Recovery:** Wake-on-LAN triggers sub-second WS reconnect and IP Control backoff reset (`~3.4 s` full recovery on tested hardware).
 - **Safe Coexistence:** Leaves Tizen Developer Mode `Host PC IP` at `127.0.0.1` (compatible with TizenTube and other sideloaded apps) and leaves SmartThings untouched.
 
@@ -43,11 +47,13 @@
 | Capability | Samsung Tizen Local | Native `:8001`/`:8002` Only | SmartThings Cloud | Open SDB (`:26201`) |
 | :--- | :---: | :---: | :---: | :---: |
 | **No Cloud / Internet Required** | ✅ | ✅ | ❌ | ✅ |
-| **Instant Foreground App State** | ✅ | ⚠️ Poll / `401` quirks | ⚠️ Delayed | ⚠️ Requires open debug port |
+| **Instant Foreground App & Playing/Paused State** | ✅ | ⚠️ Poll / `401` quirks | ⚠️ Delayed | ⚠️ Requires open debug port |
+| **Built-In Media/TTS Casting & YouTube/TizenTube URLs** | ✅ | ❌ | ❌ | ❌ |
 | **Launch & Force-Kill Apps** | ✅ | ⚠️ Often `401` / no kill | ⚠️ Limited | ✅ |
 | **Exact Volume (0–100) & HDMI Readback** | ✅ | ❌ Blind `VOL+`/`VOL-` only | ⚠️ Delayed | ❌ |
 | **TV Sound / Picture / Audio Output Selects** | ✅ | ❌ | ⚠️ Partial | ❌ |
 | **Local Q-Series Soundbar + Q-Symphony** | ✅ | ❌ | ⚠️ Cloud-only | ❌ |
+| **Keyboard Typing, Pointer & Key Sequences** | ✅ | ⚠️ Basic keys only | ❌ | ❌ |
 | **Protected by IP Allowlist + Bearer Token** | ✅ | ⚠️ Prompt only | Cloud OAuth | ❌ Unauthenticated LAN root bridge |
 
 ---
@@ -154,15 +160,57 @@ If you want local Soundbar and Q-Symphony control:
 
 | Device | Platform | Provided Entities / Actions |
 | :--- | :--- | :--- |
-| **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs + user apps, current running app |
+| **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs + user apps, current running app, `playing`/`paused` state, **Local Media / TTS Casting & Media Browser** |
 | **TV** | `remote` | Navigation, playback, channel/number keys, power commands |
+| **TV** | `button` | **Home screen**, **Menu**, **Sources**, **Guide**, **Channel list** |
 | **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode** |
 | **TV** | `sensor` | **Active input**, **Foreground app**, **TV profile** |
-| **TV** | `binary_sensor` | **On-TV agent connected**, **IP Control connected** |
+| **TV** | `binary_sensor` | **On-TV agent connected** *(with pairing status & hint)*, **IP Control connected** |
+| **TV** | `update` | **On-TV agent** *(tracks installed TV agent version vs integration release)* |
 | **Soundbar** *(optional)* | `media_player` | Independent Power, Volume, Mute, Input source, Sound mode *(works while TV is off)* |
 | **Soundbar** *(optional)* | `select` | **Sound mode** *(auto-narrows to `Adaptive Sound` / `Game` in Q-Symphony)*, **Input source** |
 | **Soundbar** *(optional)* | `sensor` / `binary_sensor` | **Audio codec**, **IP Control connected** |
-| **Service** | `samsung_tizen_local.kill_app` | Force-close an app by `app_id` (and optional `host`) |
+| **Actions** | `samsung_tizen_local.open_url` | Open a web URL in TV browser, or cast a YouTube link to **TizenTube** (local), **Official YouTube**, or last-used (`app: auto \| tizentube \| youtube \| browser`) |
+| **Actions** | `samsung_tizen_local.send_text` | Type UTF-8 text into the TV's currently open on-screen keyboard |
+| **Actions** | `samsung_tizen_local.send_keys` / `hold_key` | Send key sequences (with repeats, delay, or hold) or press-and-hold a single key |
+| **Actions** | `samsung_tizen_local.pointer` | Move, left/right click, or scroll the TV's mouse pointer |
+| **Actions** | `samsung_tizen_local.kill_app` | Force-close a running app by `app_id` |
+
+### Quick Automation Examples
+
+```yaml
+# Cast a YouTube link to TizenTube (or the last-used YouTube app)
+action: samsung_tizen_local.open_url
+target:
+  entity_id: media_player.living_room_tv
+data:
+  url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+  app: auto  # auto | tizentube | youtube | browser
+```
+
+```yaml
+# Cast a Home Assistant TTS announcement and automatically return to what was playing
+action: tts.speak
+target:
+  entity_id: tts.google_translate_en_com
+data:
+  media_player_entity_id: media_player.living_room_tv
+  message: "The washing machine has finished."
+```
+
+```yaml
+# Dim lights when a movie plays, brighten when paused (requires On-TV Agent on supported SoCs)
+trigger:
+  - trigger: state
+    entity_id: media_player.living_room_tv
+    to: "paused"
+action:
+  - action: light.turn_on
+    target:
+      area_id: living_room
+    data:
+      brightness_pct: 35
+```
 
 ---
 

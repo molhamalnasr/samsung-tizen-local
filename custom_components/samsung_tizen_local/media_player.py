@@ -49,8 +49,6 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
         MediaPlayerEntityFeature.PAUSE
         | MediaPlayerEntityFeature.PLAY
         | MediaPlayerEntityFeature.STOP
-        | MediaPlayerEntityFeature.NEXT_TRACK
-        | MediaPlayerEntityFeature.PREVIOUS_TRACK
         | MediaPlayerEntityFeature.VOLUME_SET
         | MediaPlayerEntityFeature.VOLUME_STEP
         | MediaPlayerEntityFeature.VOLUME_MUTE
@@ -73,10 +71,16 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
 
     @property
     def state(self) -> MediaPlayerState:
-        power = self.coordinator.tv_state.power
-        if power == PowerState.ON:
+        st = self.coordinator.tv_state
+        if st.power == PowerState.ON:
+            if st.playback_state == "playing":
+                return MediaPlayerState.PLAYING
+            if st.playback_state == "paused" and (
+                st.foreground_app is not None or st.input_source is not None
+            ):
+                return MediaPlayerState.PAUSED
             return MediaPlayerState.ON
-        if power in (PowerState.OFF, PowerState.STANDBY):
+        if st.power in (PowerState.OFF, PowerState.STANDBY):
             return MediaPlayerState.OFF
         return MediaPlayerState.OFF
 
@@ -113,12 +117,21 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         st = self.coordinator.tv_state
-        return {
+        attrs: dict[str, Any] = {
             "daemon_connected": st.daemon_connected,
             "ip_control_connected": st.ip_control_connected,
             "profile_id": self.coordinator.profile.profile_id,
             "running_app_count": len(st.running_apps),
         }
+        if st.playback_line:
+            attrs["playback_line"] = st.playback_line
+        if st.playback_rate is not None and st.playback_line:
+            attrs["playback_rate"] = st.playback_rate
+        if st.agent_version:
+            attrs["agent_version"] = st.agent_version
+        if st.last_youtube_app_id:
+            attrs["last_youtube_app"] = st.last_youtube_app_id
+        return attrs
 
     async def async_turn_on(self) -> None:
         await self.coordinator.async_power_on()
@@ -150,7 +163,11 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
         await self.coordinator.async_send_key("KEY_PLAY_BACK")
 
     async def async_media_pause(self) -> None:
-        await self.coordinator.async_send_key("KEY_PAUSE")
+        """Toggle/pause playback cleanly across YouTube, TizenTube, Prime Video, and IPTV apps.
+
+        Samsung Tizen 5.0 streaming apps ignore KEY_PAUSE over :8002 and expect KEY_PLAY_BACK.
+        """
+        await self.coordinator.async_send_key("KEY_PLAY_BACK")
 
     async def async_media_play_pause(self) -> None:
         """Toggle playback natively (TV state stays ON without PLAYING/PAUSED feedback)."""

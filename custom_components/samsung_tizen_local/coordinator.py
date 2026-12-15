@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import time
-from datetime import timedelta
+from collections import deque
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -31,15 +35,22 @@ from .adapters.upnp_avtransport import UpnpAVTransportClient, UpnpAVTransportErr
 from .adapters.upnp_volume import UpnpVolumeClient, UpnpVolumeError
 from .adapters.wol import async_send_wol
 from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteError
+from .adapters.youtube_lounge import (
+    YouTubeLoungeError,
+    async_play_youtube_official,
+    parse_youtube_url,
+)
 from .const import (
     DEFAULT_AGENT_APP_ID,
     DEFAULT_HDMI_SOURCES,
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_SOUNDBAR_NAME,
     DEFAULT_SOUNDBAR_PORT,
+    DEFAULT_TIZENTUBE_APP_ID,
     DOMAIN,
     EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS,
     HDMI_KEY_FALLBACK,
+    OFFICIAL_YOUTUBE_APP_IDS,
     SOUNDBAR_INPUT_SOURCES,
     SOUNDBAR_Q_SYMPHONY_SOUND_MODES,
     SOUNDBAR_SOUND_MODES,
@@ -93,6 +104,20 @@ _BACKGROUND_SUFFIXES = (
 )
 
 
+def is_tizentube_app(app_id: str | None) -> bool:
+    """Return True if `app_id` belongs to a TizenTube installation."""
+    if not app_id:
+        return False
+    return "tizentube" in app_id.lower()
+
+
+def is_official_youtube_app(app_id: str | None) -> bool:
+    """Return True if `app_id` belongs to the official Samsung YouTube app."""
+    if not app_id:
+        return False
+    return app_id in OFFICIAL_YOUTUBE_APP_IDS
+
+
 def is_user_launchable_app(app: AppInfo) -> bool:
     """Return True if an installed Tizen app belongs in HA's user source_list."""
     if not app.app_id or not app.name or app.show is False:
@@ -134,6 +159,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         kickstart_agent: bool = True,
         agent_app_id: str = DEFAULT_AGENT_APP_ID,
         poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
+        config_entry: Any | None = None,
         rest_client: SamsungRestInfoClient | None = None,
         ip_control: SamsungIPControlClient | None = None,
         ws_remote: SamsungWSRemoteClient | None = None,
@@ -164,6 +190,11 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._last_external_speakers_ts = 0.0
         self._last_selected_external_speaker: str | None = None
         self._restore_task: asyncio.Task[Any] | None = None
+        self._session = session
+        self.config_entry = config_entry
+        self._reauth_triggered = False
+        self.contact_log: deque[dict[str, Any]] = deque(maxlen=50)
+        self.log_started: str = datetime.now(UTC).isoformat()
 
         self.capabilities = TVCapabilities(
             ip_control_available=bool(ip_control or ip_control_token),
@@ -252,15 +283,42 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if self.agent_client is not None:
             await self.agent_client.async_stop()
 
+    def _record_contact(self, event: str, detail: str = "") -> None:
+        self.contact_log.append(
+            {
+                "ts": datetime.now(UTC).isoformat(),
+                "event": event,
+                "detail": detail,
+            }
+        )
+
     def _handle_agent_connection(self, connected: bool) -> None:
         self.tv_state.daemon_connected = connected
         self.capabilities.agent_available = connected or self.agent_client is not None
+        self._record_contact("agent_ws", "connected" if connected else "disconnected")
+        if not connected:
+            self.tv_state.playback_state = None
+            self.tv_state.playback_rate = None
         self.async_set_updated_data(self.tv_state)
         if connected and self.agent_client is not None:
             if self.ip_control is not None:
                 self.ip_control.clear_unreachable_backoff()
             self.hass.async_create_task(self.async_refresh_apps())
             self.hass.async_create_task(self.async_request_refresh())
+
+    def _apply_playback_payload(self, playback_raw: Any) -> None:
+        if not isinstance(playback_raw, dict):
+            return
+        raw_state = str(playback_raw.get("state") or "").lower()
+        self.tv_state.playback_state = (
+            raw_state if raw_state in ("playing", "paused", "none") else None
+        )
+        raw_line = str(playback_raw.get("line") or "").strip()
+        if raw_line:
+            self.tv_state.playback_line = raw_line
+        rate = playback_raw.get("rate")
+        if isinstance(rate, int | float):
+            self.tv_state.playback_rate = int(rate)
 
     def _handle_agent_event(self, payload: dict[str, Any]) -> None:
         ev_type = payload.get("type")
@@ -271,6 +329,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 payload.get("foreground_app"),
                 payload.get("running_apps"),
             )
+            self._apply_playback_payload(payload.get("playback"))
+            if isinstance(payload.get("version"), str) and payload["version"].strip():
+                self.tv_state.agent_version = payload["version"].strip()
             tv_info = payload.get("tv_info")
             if isinstance(tv_info, dict):
                 self.tv_state.model = str(tv_info.get("model") or self.tv_state.model)
@@ -279,14 +340,19 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 )
         elif ev_type == "power_changed":
             self._apply_power_str(payload.get("power"))
+            self._record_contact("power_changed", self.tv_state.power.value)
             if self.tv_state.power != PowerState.ON:
                 self.tv_state.foreground_app = None
                 self.tv_state.running_apps = []
+                self.tv_state.playback_state = None
+                self.tv_state.playback_rate = None
         elif ev_type == "app_changed":
             self._apply_apps_payload(
                 payload.get("foreground_app"),
                 payload.get("running_apps"),
             )
+        elif ev_type == "playback_changed":
+            self._apply_playback_payload(payload.get("playback"))
         else:
             return
         self.async_set_updated_data(self.tv_state)
@@ -307,16 +373,17 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.power = PowerState.OFF
 
     def _apply_apps_payload(self, fg_raw: Any, running_raw: Any) -> None:
-        self.tv_state.foreground_app = (
-            AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
-        )
+        fg = AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
+        self.tv_state.foreground_app = fg
+        if fg is not None and (is_tizentube_app(fg.app_id) or is_official_youtube_app(fg.app_id)):
+            self.tv_state.last_youtube_app_id = fg.app_id
         if isinstance(running_raw, list):
             self.tv_state.running_apps = [
                 AppInfo.from_dict(item) for item in running_raw if isinstance(item, dict)
             ]
 
     async def async_refresh_apps(self) -> None:
-        """Fetch installed apps list from the On-TV Agent."""
+        """Fetch installed apps list, capabilities, store IDs, and version from the On-TV Agent."""
         if self.agent_client is None or not self.agent_client.connected:
             return
         try:
@@ -324,6 +391,16 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.installed_apps = apps
             caps = await self.agent_client.async_call("probe_capabilities")
             self.capabilities.agent_capabilities = caps
+            if not self.tv_state.agent_version:
+                with contextlib.suppress(TizenAgentError):
+                    health = await self.agent_client.async_get_health()
+                    ver = health.get("version")
+                    if isinstance(ver, str) and ver.strip():
+                        self.tv_state.agent_version = ver.strip()
+            with contextlib.suppress(WSRemoteError, TizenAgentError):
+                store_apps = await self.ws_remote.async_get_installed_apps()
+                if store_apps:
+                    await self.agent_client.async_set_store_apps(store_apps)
             self.async_set_updated_data(self.tv_state)
         except TizenAgentError as exc:
             _LOGGER.debug("Could not refresh installed apps from agent: %s", exc)
@@ -335,6 +412,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.power = PowerState.OFF
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
+            self.tv_state.playback_state = None
+            self.tv_state.playback_rate = None
             self.tv_state.ip_control_connected = False
             if self.agent_client is not None:
                 self.agent_client.set_tv_awake(False)
@@ -358,6 +437,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if self.tv_state.power != PowerState.ON:
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
+            self.tv_state.playback_state = None
+            self.tv_state.playback_rate = None
             await self._poll_soundbar()
             return self.tv_state
 
@@ -402,6 +483,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 self.tv_state.ip_control_connected = True
                 self.capabilities.ip_control_available = True
                 self.tv_state.last_error = None
+                self._reauth_triggered = False
                 if "volume" in states and states["volume"] is not None:
                     self.tv_state.volume = int(states["volume"])
                 if "mute" in states and states["mute"] is not None:
@@ -475,6 +557,14 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             except IPControlAuthError as exc:
                 self.tv_state.ip_control_connected = False
                 self.tv_state.last_error = f"IP Control auth error: {exc}"
+                self._record_contact("ip_control_auth_error", "token rejected")
+                if (
+                    not self._reauth_triggered
+                    and self.config_entry is not None
+                    and hasattr(self.config_entry, "async_start_reauth")
+                ):
+                    self._reauth_triggered = True
+                    self.config_entry.async_start_reauth(self.hass)
             except (IPControlTransportError, IPControlError) as exc:
                 self.tv_state.ip_control_connected = False
                 _LOGGER.debug("IP Control poll skipped/failed: %s", exc)
@@ -493,14 +583,15 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
 
     def get_available_sources(self) -> list[str]:
         sources = list(DEFAULT_HDMI_SOURCES)
-        seen = set(sources)
+        seen_lower = {s.casefold() for s in sources}
         user_names = sorted(
             {app.name for app in self.tv_state.installed_apps if is_user_launchable_app(app)},
             key=str.casefold,
         )
         for app_name in user_names:
-            if app_name not in seen:
-                seen.add(app_name)
+            folded = app_name.casefold()
+            if folded not in seen_lower:
+                seen_lower.add(folded)
                 sources.append(app_name)
         return sources
 
@@ -776,6 +867,167 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             raise HomeAssistantError(
                 f"Could not send remote command to {self.tv_name} ({self.host}). "
                 "Verify the TV is reachable and remote access is allowed."
+            ) from None
+
+    async def async_send_keys(
+        self,
+        keys: Sequence[str],
+        *,
+        repeats: int = 1,
+        delay: float = 0.3,
+        hold: float = 0.0,
+    ) -> None:
+        """Send a sequence of remote keys (with optional repeats, delay, or hold)."""
+        try:
+            await self.ws_remote.async_send_keys(keys, repeats=repeats, delay=delay, hold=hold)
+            self._record_contact("send_keys", f"{len(keys)} key(s) x{repeats}")
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not send remote keys to {self.tv_name} ({self.host}). "
+                "Verify the TV is powered on and remote access is allowed."
+            ) from None
+
+    async def async_hold_key(self, key: str, *, duration: float = 1.0) -> None:
+        """Press and hold a remote key for `duration` seconds."""
+        try:
+            await self.ws_remote.async_hold_key(key, duration=duration)
+            self._record_contact("hold_key", f"{key} ({duration:.1f}s)")
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not hold remote key on {self.tv_name} ({self.host})."
+            ) from None
+
+    async def async_send_text(self, text: str, *, done: bool = True) -> None:
+        """Type text into the TV's currently focused on-screen keyboard."""
+        try:
+            await self.ws_remote.async_send_text(text, done=done)
+            self._record_contact("send_text", f"{len(text)} chars")
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not send text input to {self.tv_name} ({self.host})."
+            ) from None
+
+    async def async_pointer(
+        self,
+        *,
+        dx: int = 0,
+        dy: int = 0,
+        click: str | None = None,
+        scroll: str | None = None,
+        steps: int = 1,
+    ) -> None:
+        """Move, click, or scroll the TV's pointer over :8002 WS."""
+        try:
+            if dx or dy:
+                await self.ws_remote.async_move_pointer(dx, dy)
+            if click in ("left", "right"):
+                await self.ws_remote.async_click_pointer(click)
+            if scroll in ("up", "down"):
+                await self.ws_remote.async_scroll_pointer(scroll, steps=steps)
+            self._record_contact("pointer", f"dx={dx},dy={dy},click={click},scroll={scroll}")
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not control pointer on {self.tv_name} ({self.host})."
+            ) from None
+
+    def _find_installed_tizentube_id(self) -> str | None:
+        for app in self.tv_state.installed_apps:
+            if is_tizentube_app(app.app_id):
+                return app.app_id
+        for app in self.tv_state.running_apps:
+            if is_tizentube_app(app.app_id):
+                return app.app_id
+        if self.tv_state.foreground_app and is_tizentube_app(self.tv_state.foreground_app.app_id):
+            return self.tv_state.foreground_app.app_id
+        return None
+
+    async def async_open_url(self, url: str, *, app: str = "auto") -> None:
+        """Open a URL in TizenTube, Official YouTube, or the TV browser.
+
+        When `url` is a YouTube link and `app` is `"auto"`:
+          1. Uses the most recently opened YouTube app (TizenTube vs Official YouTube).
+          2. If none seen yet, prefers installed TizenTube when the On-TV Agent is connected.
+          3. Otherwise launches the Official YouTube app via DIAL + YouTube Lounge.
+        """
+        cleaned = url.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HomeAssistantError("URL must start with http:// or https://")
+
+        mode = (app or "auto").strip().lower()
+        yt_link = parse_youtube_url(cleaned) if mode != "browser" else None
+
+        if yt_link is not None:
+            installed_tt = self._find_installed_tizentube_id()
+            agent_ready = self.agent_client is not None and self.agent_client.connected
+            target = mode
+            if target == "auto":
+                last_yt = self.tv_state.last_youtube_app_id
+                if last_yt and is_tizentube_app(last_yt) and agent_ready:
+                    target = "tizentube"
+                elif last_yt and is_official_youtube_app(last_yt):
+                    target = "youtube"
+                elif installed_tt and agent_ready:
+                    target = "tizentube"
+                else:
+                    target = "youtube"
+
+            if target == "tizentube":
+                if not agent_ready or self.agent_client is None:
+                    raise HomeAssistantError(
+                        "Opening YouTube links in TizenTube requires a connected On-TV Agent."
+                    )
+                tt_id = installed_tt or DEFAULT_TIZENTUBE_APP_ID
+                is_running = any(a.app_id == tt_id for a in self.tv_state.running_apps) or (
+                    self.tv_state.foreground_app is not None
+                    and self.tv_state.foreground_app.app_id == tt_id
+                )
+                try:
+                    if is_running:
+                        with contextlib.suppress(TizenAgentError):
+                            await self.agent_client.async_kill_app(tt_id)
+                            await asyncio.sleep(0.35)
+                    payload = json.dumps(
+                        {
+                            "moduleName": "@foxreis/tizentube",
+                            "moduleType": "npm",
+                            "args": yt_link.to_tizentube_args(),
+                        }
+                    )
+                    await self.agent_client.async_launch_app(
+                        tt_id,
+                        app_control_data=[{"key": "module", "value": [payload]}],
+                    )
+                    self.tv_state.last_youtube_app_id = tt_id
+                    self._record_contact("open_url", f"tizentube:{yt_link.video_id}")
+                    return
+                except TizenAgentError:
+                    raise HomeAssistantError(
+                        f"Could not launch YouTube video in TizenTube on {self.tv_name}."
+                    ) from None
+
+            if target == "youtube":
+                try:
+                    await async_play_youtube_official(
+                        self.host,
+                        self._session,
+                        yt_link,
+                        client_name=self.tv_name,
+                    )
+                    self.tv_state.last_youtube_app_id = OFFICIAL_YOUTUBE_APP_IDS[0]
+                    self._record_contact("open_url", f"youtube:{yt_link.video_id}")
+                    return
+                except YouTubeLoungeError:
+                    raise HomeAssistantError(
+                        f"Could not cast YouTube video to official YouTube app on {self.tv_name}."
+                    ) from None
+
+        try:
+            await self.ws_remote.async_open_browser_url(cleaned)
+            self._record_contact("open_url", f"browser:{parsed.netloc}")
+        except WSRemoteError:
+            raise HomeAssistantError(
+                f"Could not open URL in TV browser on {self.tv_name} ({self.host})."
             ) from None
 
     async def async_play_media_url(

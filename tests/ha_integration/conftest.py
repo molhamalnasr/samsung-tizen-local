@@ -22,6 +22,7 @@ def _install_homeassistant_stubs() -> None:
 
     # const
     const_mod = types.ModuleType("homeassistant.const")
+    const_mod.ATTR_ENTITY_ID = "entity_id"
     const_mod.CONF_HOST = "host"
     const_mod.CONF_NAME = "name"
 
@@ -51,6 +52,9 @@ def _install_homeassistant_stubs() -> None:
 
             return asyncio.create_task(coro)
 
+        async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+            return func(*args)
+
     class ServiceCall:
         def __init__(self, data: dict[str, Any]) -> None:
             self.data = data
@@ -76,10 +80,12 @@ def _install_homeassistant_stubs() -> None:
             self,
             *,
             entry_id: str = "test_entry",
+            title: str = "Living Room TV",
             data: dict[str, Any] | None = None,
             options: dict[str, Any] | None = None,
         ) -> None:
             self.entry_id = entry_id
+            self.title = title
             self.data = data or {}
             self.options = options or {}
 
@@ -131,7 +137,15 @@ def _install_homeassistant_stubs() -> None:
 
     cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
     cv_mod.string = str
+    cv_mod.boolean = bool
+    cv_mod.entity_ids = lambda val: [val] if isinstance(val, str) else list(val)
+    cv_mod.ensure_list = lambda val: [val] if isinstance(val, str) else list(val)
     sys.modules["homeassistant.helpers.config_validation"] = cv_mod
+
+    er_mod = types.ModuleType("homeassistant.helpers.entity_registry")
+    er_mod.async_get = lambda hass: types.SimpleNamespace(async_get=lambda _eid: None)
+    helpers_mod.entity_registry = er_mod
+    sys.modules["homeassistant.helpers.entity_registry"] = er_mod
 
     dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
 
@@ -196,6 +210,8 @@ def _install_homeassistant_stubs() -> None:
     class MediaPlayerState(StrEnum):
         ON = "on"
         OFF = "off"
+        PLAYING = "playing"
+        PAUSED = "paused"
 
     class MediaPlayerEntityFeature(IntFlag):
         PAUSE = 1
@@ -289,6 +305,39 @@ def _install_homeassistant_stubs() -> None:
     sel_mod.SelectEntity = SelectEntity
     sys.modules["homeassistant.components.select"] = sel_mod
 
+    btn_mod = types.ModuleType("homeassistant.components.button")
+
+    class ButtonEntity:
+        pass
+
+    btn_mod.ButtonEntity = ButtonEntity
+    sys.modules["homeassistant.components.button"] = btn_mod
+
+    upd_mod = types.ModuleType("homeassistant.components.update")
+
+    class UpdateEntity:
+        @property
+        def latest_version(self) -> str | None:
+            return getattr(self, "_attr_latest_version", None)
+
+    upd_mod.UpdateEntity = UpdateEntity
+    sys.modules["homeassistant.components.update"] = upd_mod
+
+    diag_mod = types.ModuleType("homeassistant.components.diagnostics")
+
+    def _redact(data: Any, to_redact: set[str]) -> Any:
+        if isinstance(data, dict):
+            return {
+                k: ("**REDACTED**" if k in to_redact else _redact(v, to_redact))
+                for k, v in data.items()
+            }
+        if isinstance(data, list):
+            return [_redact(v, to_redact) for v in data]
+        return data
+
+    diag_mod.async_redact_data = _redact
+    sys.modules["homeassistant.components.diagnostics"] = diag_mod
+
     # voluptuous stub if missing
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")
@@ -324,6 +373,10 @@ def _install_homeassistant_stubs() -> None:
         vol_mod.Schema = _Schema
         vol_mod.Required = _Required
         vol_mod.Optional = _Optional
+        vol_mod.All = lambda *args: args
+        vol_mod.Coerce = lambda t: t
+        vol_mod.Range = lambda **kwargs: kwargs
+        vol_mod.In = lambda items: items
         sys.modules["voluptuous"] = vol_mod
 
 

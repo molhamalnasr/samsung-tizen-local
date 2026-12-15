@@ -180,8 +180,8 @@ async def test_coordinator_merging_fallback_and_entities() -> None:
     agent_mock.async_launch_app.assert_awaited_once_with("xvvl3S1TT1.TizenTubeStandalone")
     ws_mock.async_send_key.assert_awaited_once_with("KEY_ENTER")
 
-    # Both play_pause and play toggle natively via KEY_PLAY_BACK (HA frontend sends
-    # media_play when TV state stays ON); explicit pause keeps KEY_PAUSE
+    # Play, pause, and play_pause all use KEY_PLAY_BACK (Samsung Tizen 5.0 streaming
+    # apps like YouTube, TizenTube, and Prime Video ignore KEY_PAUSE over :8002)
     ws_mock.async_send_key.reset_mock()
     await mp.async_media_play_pause()
     ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY_BACK")
@@ -190,7 +190,7 @@ async def test_coordinator_merging_fallback_and_entities() -> None:
     ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY_BACK")
     ws_mock.async_send_key.reset_mock()
     await mp.async_media_pause()
-    ws_mock.async_send_key.assert_awaited_once_with("KEY_PAUSE")
+    ws_mock.async_send_key.assert_awaited_once_with("KEY_PLAY_BACK")
 
     # source_list filtering excludes system/background packages and keeps user apps
     coord.tv_state.installed_apps = [

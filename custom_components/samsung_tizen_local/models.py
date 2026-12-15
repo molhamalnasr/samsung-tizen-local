@@ -98,6 +98,11 @@ class TVState:
     foreground_app: AppInfo | None = None
     running_apps: list[AppInfo] = field(default_factory=list)
     installed_apps: list[AppInfo] = field(default_factory=list)
+    playback_state: str | None = None
+    playback_line: str | None = None
+    playback_rate: int | None = None
+    agent_version: str | None = None
+    last_youtube_app_id: str | None = None
     daemon_connected: bool = False
     ip_control_connected: bool = False
     model: str = ""
