@@ -210,6 +210,7 @@
     var autoHideTimer = null;
     var autoHideRemaining = 5;
     var autoHideCancelled = false;
+    var hasAutoHiddenOnce = false;
     var pairPollTimer = null;
     var livePollTimer = null;
     var serviceReady = false;
@@ -285,12 +286,14 @@
     }
 
     function startAutoHide() {
-        if (autoHideCancelled || autoHideTimer || !isCurrentlyPaired || wasPairingActive) return;
+        if (autoHideCancelled || hasAutoHiddenOnce || autoHideTimer || !isCurrentlyPaired || wasPairingActive) return;
+        autoHideRemaining = 5;
         autoHideTimer = setInterval(function () {
             autoHideRemaining -= 1;
             if (autoHideRemaining <= 0) {
                 clearInterval(autoHideTimer);
                 autoHideTimer = null;
+                hasAutoHiddenOnce = true;
                 hideApp();
             } else {
                 hintText.textContent = "Auto-hiding in " + autoHideRemaining + "s. Press OK to Pair Home Assistant, Up/Down to scroll.";
@@ -438,6 +441,7 @@
 
     document.addEventListener("visibilitychange", function () {
         if (!document.hidden && serviceReady) {
+            cancelAutoHide();
             pollStatus();
         }
     });

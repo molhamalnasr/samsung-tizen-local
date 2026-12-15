@@ -326,8 +326,31 @@ class TizenAgentClient:
         res = await self.async_call("list_apps")
         return [AppInfo.from_dict(item) for item in res.get("apps", []) if isinstance(item, dict)]
 
-    async def async_launch_app(self, app_id: str) -> None:
-        await self.async_call("launch_app", {"app_id": app_id})
+    async def async_launch_app(
+        self,
+        app_id: str,
+        *,
+        app_control_data: list[dict[str, Any]] | None = None,
+        uri: str | None = None,
+        operation: str | None = None,
+    ) -> None:
+        params: dict[str, Any] = {"app_id": app_id}
+        if app_control_data:
+            params["app_control_data"] = app_control_data
+        if uri:
+            params["uri"] = uri
+        if operation:
+            params["operation"] = operation
+        await self.async_call("launch_app", params)
+
+    async def async_probe_interrupts(self) -> dict[str, Any]:
+        """Inspect /proc/interrupts playback telemetry from the On-TV Agent."""
+        return await self.async_call("probe_interrupts")
+
+    async def async_set_store_apps(self, apps: list[dict[str, Any]]) -> int:
+        """Push Samsung Store numeric appId mappings (from :8002) to the On-TV Agent."""
+        res = await self.async_call("set_store_apps", {"apps": apps})
+        return int(res.get("mapped") or 0)
 
     async def async_kill_app(self, app_id: str) -> int:
         res = await self.async_call("kill_app", {"app_id": app_id})

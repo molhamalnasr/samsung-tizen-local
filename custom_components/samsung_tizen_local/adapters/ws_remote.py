@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import ssl
+from collections.abc import Sequence
 from typing import Any
 
 import aiohttp
@@ -91,6 +93,17 @@ class SamsungWSRemoteClient:
                 await session.close()
 
     async def _send_payload(self, payload: dict[str, Any], *, timeout: float = 5.0) -> None:
+        await self._send_payloads([payload], timeout=timeout)
+
+    async def _send_payloads(
+        self,
+        payloads: Sequence[dict[str, Any]],
+        *,
+        delay: float = 0.0,
+        timeout: float = 5.0,
+    ) -> None:
+        if not payloads:
+            return
         own_session = self._external_session is None
         session = self._external_session or aiohttp.ClientSession()
         try:
@@ -104,7 +117,10 @@ class SamsungWSRemoteClient:
                     data = connect_msg.get("data")
                     if isinstance(data, dict) and isinstance(data.get("token"), str):
                         self._token = data["token"]
-                await ws.send_json(payload)
+                for idx, payload in enumerate(payloads):
+                    if idx > 0 and delay > 0:
+                        await asyncio.sleep(delay)
+                    await ws.send_json(payload)
         except (aiohttp.ClientError, TimeoutError, ValueError):
             raise WSRemoteError(
                 f"WebSocket remote command failed for {self._host}:{self._port}"
@@ -113,16 +129,171 @@ class SamsungWSRemoteClient:
             if own_session:
                 await session.close()
 
+    @staticmethod
+    def _remote_key_payload(key: str, cmd: str = "Click") -> dict[str, Any]:
+        return {
+            "method": "ms.remote.control",
+            "params": {
+                "Cmd": cmd,
+                "DataOfCmd": key,
+                "Option": "false",
+                "TypeOfRemote": "SendRemoteKey",
+            },
+        }
+
     async def async_send_key(self, key: str, *, cmd: str = "Click") -> None:
         """Send a Samsung remote key (e.g. KEY_VOLUP, KEY_MUTE, KEY_POWER)."""
+        await self._send_payload(self._remote_key_payload(key, cmd))
+
+    async def async_send_keys(
+        self,
+        keys: Sequence[str],
+        *,
+        repeats: int = 1,
+        delay: float = 0.3,
+        hold: float = 0.0,
+    ) -> None:
+        """Send a sequence of remote keys over a single WebSocket session."""
+        if not keys or repeats < 1:
+            return
+        if hold > 0:
+            for _ in range(repeats):
+                for key in keys:
+                    await self.async_hold_key(key, duration=hold)
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+            return
+        payloads = [self._remote_key_payload(key, "Click") for _ in range(repeats) for key in keys]
+        await self._send_payloads(payloads, delay=max(0.0, delay))
+
+    async def async_hold_key(self, key: str, *, duration: float = 1.0) -> None:
+        """Press and hold a Samsung remote key using auto-repeat Press frames, then Release."""
+        hold_s = max(0.1, min(30.0, float(duration)))
+        interval = 0.15
+        press_count = max(2, int(round(hold_s / interval)))
+        payloads = [self._remote_key_payload(key, "Press") for _ in range(press_count)]
+        payloads.append(self._remote_key_payload(key, "Release"))
+        await self._send_payloads(
+            payloads,
+            delay=interval,
+            timeout=max(5.0, hold_s + 5.0),
+        )
+
+    async def async_send_text(self, text: str, *, done: bool = True) -> None:
+        """Type UTF-8 text into the TV's currently open on-screen keyboard."""
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        payloads: list[dict[str, Any]] = [
+            {
+                "method": "ms.remote.control",
+                "params": {
+                    "Cmd": encoded,
+                    "DataOfCmd": "base64",
+                    "TypeOfRemote": "SendInputString",
+                },
+            }
+        ]
+        if done:
+            payloads.append(
+                {
+                    "method": "ms.remote.control",
+                    "params": {"TypeOfRemote": "SendInputEnd"},
+                }
+            )
+        await self._send_payloads(payloads, delay=0.05)
+
+    async def async_move_pointer(self, dx: int, dy: int) -> None:
+        """Move the TV's mouse pointer by (dx, dy) pixels."""
+        await self._send_payload(
+            {
+                "method": "ms.remote.control",
+                "params": {
+                    "Cmd": "Move",
+                    "Position": {"x": int(dx), "y": int(dy), "Time": "0"},
+                    "TypeOfRemote": "ProcessMouseDevice",
+                },
+            }
+        )
+
+    async def async_click_pointer(self, button: str = "left") -> None:
+        """Send a left or right mouse click on the TV."""
+        cmd = "RightClick" if button.lower() == "right" else "LeftClick"
         await self._send_payload(
             {
                 "method": "ms.remote.control",
                 "params": {
                     "Cmd": cmd,
-                    "DataOfCmd": key,
+                    "TypeOfRemote": "ProcessMouseDevice",
+                },
+            }
+        )
+
+    async def async_scroll_pointer(self, direction: str = "down", *, steps: int = 1) -> None:
+        """Scroll the TV pointer wheel up or down."""
+        wheel = "MOUSE_WHEEL_FORWARD" if direction.lower() == "up" else "MOUSE_WHEEL_BACKWARD"
+        count = max(1, min(20, int(steps)))
+        payloads = [
+            {
+                "method": "ms.remote.control",
+                "params": {
+                    "Cmd": "Click",
+                    "DataOfCmd": wheel,
                     "Option": "false",
-                    "TypeOfRemote": "SendRemoteKey",
+                    "TypeOfRemote": "ProcessMouseDevice",
+                },
+            }
+            for _ in range(count)
+        ]
+        await self._send_payloads(payloads, delay=0.05)
+
+    async def async_get_installed_apps(self, *, timeout: float = 5.0) -> list[dict[str, Any]]:
+        """Query installed Samsung Store launcher apps (with numeric store appIds) via :8002."""
+        own_session = self._external_session is None
+        session = self._external_session or aiohttp.ClientSession()
+        try:
+            async with session.ws_connect(
+                self._build_url(include_token=True),
+                ssl=self._ssl_context(),
+                timeout=self._ws_timeout(timeout),
+            ) as ws:
+                connect_msg = await ws.receive_json(timeout=timeout)
+                if isinstance(connect_msg, dict):
+                    data = connect_msg.get("data")
+                    if isinstance(data, dict) and isinstance(data.get("token"), str):
+                        self._token = data["token"]
+                await ws.send_json(
+                    {
+                        "method": "ms.channel.emit",
+                        "params": {"event": "ed.installedApp.get", "to": "host"},
+                    }
+                )
+                for _ in range(4):
+                    msg = await ws.receive_json(timeout=timeout)
+                    if isinstance(msg, dict) and msg.get("event") == "ed.installedApp.get":
+                        raw = msg.get("data", {}).get("data", [])
+                        if isinstance(raw, list):
+                            return [item for item in raw if isinstance(item, dict)]
+                return []
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise WSRemoteError(
+                f"WebSocket installed apps query failed for {self._host}:{self._port}"
+            ) from None
+        finally:
+            if own_session:
+                await session.close()
+
+    async def async_open_browser_url(self, url: str) -> None:
+        """Open a web URL inside Samsung Internet (org.tizen.browser)."""
+        await self._send_payload(
+            {
+                "method": "ms.channel.emit",
+                "params": {
+                    "event": "ed.apps.launch",
+                    "to": "host",
+                    "data": {
+                        "action_type": "NATIVE_LAUNCH",
+                        "appId": "org.tizen.browser",
+                        "metaTag": url,
+                    },
                 },
             }
         )

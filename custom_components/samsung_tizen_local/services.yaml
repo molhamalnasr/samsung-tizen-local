@@ -1,6 +1,10 @@
 kill_app:
   name: Kill Tizen app
   description: Force-close a running Tizen application via the On-TV Agent.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
   fields:
     app_id:
       name: App ID
@@ -14,5 +18,228 @@ kill_app:
       description: Optional target TV IP if multiple Samsung Tizen Local integrations are configured.
       required: false
       example: "192.168.1.100"
+      selector:
+        text:
+
+open_url:
+  name: Open URL or YouTube link
+  description: >-
+    Open a web URL in the TV browser, or play a YouTube video/Short/playlist
+    directly in TizenTube (100% local via On-TV Agent) or the official YouTube app.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    url:
+      name: URL
+      description: Web or YouTube URL (https://www.youtube.com/watch?v=..., https://youtu.be/..., or any website).
+      required: true
+      example: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+      selector:
+        text:
+          type: url
+    app:
+      name: App preference
+      description: >-
+        Which app to open the URL in: auto (last-used YouTube app or TizenTube for YouTube links,
+        TV browser for all other URLs), tizentube (100% local deep launch), youtube (official DIAL + Lounge),
+        or browser.
+      required: false
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - tizentube
+            - youtube
+            - browser
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+send_text:
+  name: Send text to TV keyboard
+  description: Type UTF-8 text into the TV's currently open on-screen keyboard.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    text:
+      name: Text
+      description: Text to type into the focused input field.
+      required: true
+      example: "Breaking Bad"
+      selector:
+        text:
+    done:
+      name: Close keyboard when finished
+      description: Send SendInputEnd after typing to submit/close the on-screen keyboard.
+      required: false
+      default: true
+      selector:
+        boolean:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+send_keys:
+  name: Send remote key sequence
+  description: Send one or more Samsung remote keys in sequence over WebSocket (:8002).
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    keys:
+      name: Remote keys
+      description: List of Samsung KEY_* names to press in order.
+      required: true
+      example: '["KEY_HOME", "KEY_RIGHT", "KEY_ENTER"]'
+      selector:
+        text:
+          multiple: true
+    repeats:
+      name: Repeats
+      description: Number of times to repeat the key sequence.
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+    delay:
+      name: Delay between keys
+      description: Seconds to wait between consecutive key presses.
+      required: false
+      default: 0.3
+      selector:
+        number:
+          min: 0
+          max: 5
+          step: 0.1
+          unit_of_measurement: s
+          mode: box
+    hold:
+      name: Hold duration
+      description: Optional seconds to hold each key instead of clicking.
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.1
+          unit_of_measurement: s
+          mode: box
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+hold_key:
+  name: Hold remote key
+  description: Press and hold a single Samsung remote key (for long-press menus or Frame full power-off).
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    key:
+      name: Remote key
+      description: Samsung KEY_* name to hold.
+      required: true
+      example: "KEY_RETURN"
+      selector:
+        text:
+    duration:
+      name: Duration
+      description: Seconds to hold the key before releasing.
+      required: false
+      default: 1.5
+      selector:
+        number:
+          min: 0.1
+          max: 30
+          step: 0.1
+          unit_of_measurement: s
+          mode: box
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+pointer:
+  name: Control TV pointer / mouse
+  description: Move, click, or scroll the TV's mouse pointer (for apps that display a cursor, such as the web browser).
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    dx:
+      name: Horizontal delta (dx)
+      description: Pixels to move horizontally (positive = right, negative = left).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: -1920
+          max: 1920
+          mode: box
+    dy:
+      name: Vertical delta (dy)
+      description: Pixels to move vertically (positive = down, negative = up).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: -1080
+          max: 1080
+          mode: box
+    click:
+      name: Click button
+      description: Optional mouse click to send after moving.
+      required: false
+      selector:
+        select:
+          options:
+            - left
+            - right
+    scroll:
+      name: Scroll direction
+      description: Optional mouse wheel scroll direction.
+      required: false
+      selector:
+        select:
+          options:
+            - up
+            - down
+    steps:
+      name: Scroll steps
+      description: Number of scroll wheel notches.
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 20
+          mode: box
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
       selector:
         text:

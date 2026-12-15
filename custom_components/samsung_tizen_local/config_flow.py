@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlparse
 
 import voluptuous as vol
 from homeassistant import config_entries
@@ -58,6 +60,108 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
+        self._reauth_entry: config_entries.ConfigEntry | None = None
+
+    async def async_step_ssdp(self, discovery_info: Any) -> FlowResult:
+        """Handle automatic SSDP discovery of a Samsung Tizen TV on the LAN."""
+        location = getattr(discovery_info, "ssdp_location", "") or ""
+        host = urlparse(location).hostname or ""
+        if not host:
+            return self.async_abort(reason="cannot_connect")
+
+        session = async_get_clientsession(self.hass)
+        rest = SamsungRestInfoClient(host, session=session)
+        info = await rest.async_get_device_info()
+        if info is None:
+            return self.async_abort(reason="cannot_connect")
+
+        device = info.get("device") if isinstance(info.get("device"), dict) else {}
+        profile = detect_profile(info)
+        unique_id = str(device.get("duid") or device.get("id") or host)
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+
+        tv_name = str(device.get("name") or DEFAULT_NAME)
+        self._data = {
+            CONF_HOST: host,
+            CONF_NAME: tv_name,
+            CONF_MAC: str(device.get("wifiMac") or ""),
+            CONF_PROFILE_ID: profile.profile_id,
+            CONF_IP_CONTROL_PORT: profile.ip_control_port,
+            CONF_WS_PORT: profile.ws_port,
+            CONF_AGENT_PORT: profile.agent_port,
+            CONF_KICKSTART_AGENT: True,
+        }
+        self.context["title_placeholders"] = {"name": tv_name}
+        return await self.async_step_ssdp_confirm()
+
+    async def async_step_ssdp_confirm(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Confirm adding an SSDP-discovered Samsung Tizen TV."""
+        if user_input is not None:
+            return await self.async_step_pair_ip_control()
+        return self.async_show_form(
+            step_id="ssdp_confirm",
+            description_placeholders={
+                "name": self._data.get(CONF_NAME, DEFAULT_NAME),
+                "host": self._data.get(CONF_HOST, ""),
+            },
+        )
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
+        """Start reauthentication when TV pairing tokens are revoked."""
+        entry_id = self.context.get("entry_id")
+        if entry_id:
+            self._reauth_entry = self.hass.config_entries.async_get_entry(entry_id)
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Re-pair IP Control and/or WebSocket Remote tokens on an existing TV entry."""
+        entry = self._reauth_entry or self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        host = str(entry.data.get(CONF_HOST, ""))
+        if user_input is not None:
+            new_data = dict(entry.data)
+            if user_input.get("re_pair_ip_control", True):
+                port = int(entry.data.get(CONF_IP_CONTROL_PORT) or 1515)
+                ip_client = SamsungIPControlClient(host, port=port)
+                try:
+                    new_data[CONF_IP_CONTROL_TOKEN] = await ip_client.async_pair()
+                except IPControlError:
+                    errors["base"] = "ip_control_pair_failed"
+            if not errors and user_input.get("re_pair_ws", True):
+                ws_port = int(entry.data.get(CONF_WS_PORT) or DEFAULT_WS_PORT)
+                ws = SamsungWSRemoteClient(
+                    host,
+                    port=ws_port,
+                    session=async_get_clientsession(self.hass),
+                )
+                try:
+                    ws_token = await ws.async_pair()
+                    if ws_token:
+                        new_data[CONF_WS_TOKEN] = ws_token
+                except WSRemoteError:
+                    errors["base"] = "ws_pair_failed"
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data=new_data,
+                    reason="reauth_successful",
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Optional("re_pair_ip_control", default=True): bool,
+                vol.Optional("re_pair_ws", default=True): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"host": host},
+        )
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}

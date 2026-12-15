@@ -1,0 +1,46 @@
+{
+  "entity": {
+    "button": {
+      "open_home": {
+        "default": "mdi:home"
+      },
+      "open_menu": {
+        "default": "mdi:menu"
+      },
+      "open_sources": {
+        "default": "mdi:video-input-hdmi"
+      },
+      "open_guide": {
+        "default": "mdi:television-guide"
+      },
+      "open_channel_list": {
+        "default": "mdi:format-list-numbered"
+      }
+    },
+    "update": {
+      "on_tv_agent": {
+        "default": "mdi:package-up"
+      }
+    }
+  },
+  "services": {
+    "kill_app": {
+      "service": "mdi:close-box-outline"
+    },
+    "open_url": {
+      "service": "mdi:open-in-new"
+    },
+    "send_text": {
+      "service": "mdi:keyboard"
+    },
+    "send_keys": {
+      "service": "mdi:remote"
+    },
+    "hold_key": {
+      "service": "mdi:gesture-tap-hold"
+    },
+    "pointer": {
+      "service": "mdi:cursor-default-click"
+    }
+  }
+}

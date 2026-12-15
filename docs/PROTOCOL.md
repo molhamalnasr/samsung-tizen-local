@@ -77,9 +77,10 @@
 Upon successful upgrade, the TV immediately sends a `state_snapshot` message.
 
 #### TV → HA Push Events
-- `state_snapshot`: Full state payload (`power`, `foreground_app`, `running_apps`, `tv_info`, `ts`).
+- `state_snapshot`: Full state payload (`version`, `power`, `foreground_app`, `running_apps`, `tv_info`, `playback`, `ts`).
 - `app_changed`: Emitted whenever `foreground_app` or `running_apps` changes (`foreground_app`, `previous_app`, `running_apps`, `ts`).
 - `power_changed`: Emitted whenever `power` changes (`power`, `previous_power`, `ts`).
+- `playback_changed`: Emitted whenever `/proc/interrupts` video decoder IRQ monitoring detects a debounced transition (`playback: {"state": "playing" | "paused" | "none", "line": "...", "rate": 50}`, `ts`).
 - `pong`: Heartbeat response (`{"v": 1, "type": "pong", "ts": ...}`).
 - `rpc_result`: Response correlated by `id` (`{"v": 1, "type": "rpc_result", "id": "...", "ok": true, "result": {...}}` or `"ok": false, "error": "..."}`).
 
@@ -90,9 +91,10 @@ Upon successful upgrade, the TV immediately sends a `state_snapshot` message.
 Supported `cmd` values:
 - `get_state` → returns current snapshot.
 - `list_apps` → returns installed apps (`id`, `package_id`, `name`, `show`).
-- `launch_app` (`params: {"app_id": "..."}`) → launches via `tizen.application.launchAppControl` (fallback `launch`).
+- `launch_app` (`params: {"app_id": "...", "operation": "...", "uri": "...", "app_control_data": [{"key": "module", "value": ["..."]}]}`) → launches via `tizen.application.launchAppControl` with optional `ApplicationControlData` (used for 100% local TizenTube deep links) or fallback `launch`.
 - `kill_app` (`params: {"app_id": "..."}`) → kills matching running contexts via `tizen.application.kill(contextId)`.
 - `probe_capabilities` → returns runtime API/Tizen/Node capabilities.
+- `probe_interrupts` → returns detected `/proc/interrupts` playback IRQ line, current playback state, and active non-zero IRQ entries for hardware calibration.
 - `ping` → emits `pong` (or `rpc_result` when `id` is supplied).
 
 ---
@@ -155,3 +157,15 @@ Supported `cmd` values:
   - `media_type="app"` launches a Tizen app via the On-TV Agent (or `:8001` REST fallback).
   - `media-source://` URIs (including Home Assistant TTS engines and Local Media) are resolved via `media_source.async_resolve_media()` and `async_process_play_media_url()`.
   - When `announce=True` is passed (for example from `tts.speak`), the coordinator snapshots the current foreground Tizen app (via the On-TV Agent) or active HDMI/TV input before casting, polls `GetTransportInfo` until playback finishes (bounded by a 60 s safety timeout), and automatically restores the previous app or input.
+
+---
+
+## 5. Advanced `:8002` Remote, Pointer, Text & URL / YouTube Casting
+
+- **Keyboard Text Input (`SendInputString` / `SendInputEnd`):** Base64-encoded UTF-8 text typed into any focused on-screen keyboard over `wss://<tv>:8002/api/v2/channels/samsung.remote.control`.
+- **Pointer / Mouse (`ProcessMouseDevice`):** Relative `Move` (`Position: {x, y}`), `LeftClick`, `RightClick`, and `Click` with `MOUSE_WHEEL_FORWARD` / `MOUSE_WHEEL_BACKWARD`.
+- **Key Sequences & Hold (`SendRemoteKey`):** `Click` sequences over one WebSocket session, or `Press` → sleep → `Release` for long-press actions (`hold_key`).
+- **Browser URL Launch:** `ed.apps.launch` (`action_type: "NATIVE_LAUNCH"`, `appId: "org.tizen.browser"`, `metaTag: "<url>"`).
+- **YouTube Deep Links (`open_url`):**
+  - **TizenTube (`tizentube` / `auto`):** 100% local via On-TV Agent `launch_app` with `ApplicationControlData("module", [JSON.stringify({moduleName: "@foxreis/tizentube", moduleType: "npm", args: "v=...&list=...&t=..."})])`.
+  - **Official YouTube (`youtube` / `auto`):** Local DIAL launch (`POST http://<tv>:7678/ws/apps/YouTube`) to obtain `<screenId>`, followed by YouTube Lounge `get_lounge_token_batch` → `bc/bind` → `setPlaylist`.
