@@ -76,6 +76,21 @@ OFFICIAL_YOUTUBE_APP_IDS = (
 )
 DEFAULT_TIZENTUBE_APP_ID = "xvvl3S1TT1.TizenTubeStandalone"
 
+AMBIENT_MODE_APP_IDS = (
+    "com.samsung.tv.ambientsetting",
+    "com.samsung.tv.ambient",
+    "com.samsung.tv.ambientapp",
+)
+AMBIENT_SETTINGS_APP_ID = "com.samsung.tv.ambientsetting"
+AMBIENT_SLEEP_OPTIONS = ("Off", "1 hour", "2 hours", "3 hours", "4 hours")
+AMBIENT_SLEEP_SECONDS = {
+    "Off": 0,
+    "1 hour": 3600,
+    "2 hours": 7200,
+    "3 hours": 10800,
+    "4 hours": 14400,
+}
+
 PLATFORMS = [
     "media_player",
     "remote",

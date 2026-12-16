@@ -79,6 +79,8 @@ async def async_get_config_entry_diagnostics(
             "last_youtube_app_id": tv_state.last_youtube_app_id,
             "art_mode_on": tv_state.art_mode_on,
             "current_artwork_id": tv_state.current_artwork_id,
+            "ambient_mode_on": tv_state.ambient_mode_on,
+            "ambient_sleep_timer": tv_state.ambient_sleep_timer,
             "last_error": tv_state.last_error,
         },
         "capabilities": asdict(coordinator.capabilities),

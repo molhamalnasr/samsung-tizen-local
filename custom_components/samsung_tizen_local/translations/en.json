@@ -107,9 +107,17 @@
         "name": "Notifications"
       }
     },
+    "select": {
+      "ambient_sleep_timer": {
+        "name": "Sleep timer"
+      }
+    },
     "switch": {
       "art_mode": {
         "name": "Art mode"
+      },
+      "ambient_mode": {
+        "name": "Ambient mode"
       }
     },
     "update": {

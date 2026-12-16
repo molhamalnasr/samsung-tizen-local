@@ -106,6 +106,9 @@ class TVState:
     last_youtube_app_id: str | None = None
     art_mode_on: bool | None = None
     current_artwork_id: str | None = None
+    ambient_mode_on: bool = False
+    ambient_sleep_timer: str = "Off"
+    ambient_sleep_ends_at: float | None = None
     daemon_connected: bool = False
     ip_control_connected: bool = False
     model: str = ""

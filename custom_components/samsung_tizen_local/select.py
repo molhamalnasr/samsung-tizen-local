@@ -21,7 +21,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up Samsung Tizen Local select entities when IP Control is enabled."""
     coordinator: SamsungTizenCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SelectEntity] = []
+    entities: list[SelectEntity] = [TVAmbientSleepTimerSelect(coordinator, entry)]
     if coordinator.ip_control is not None:
         entities.extend(
             [
@@ -133,6 +133,39 @@ class TVPictureModeSelect(_BaseTVSelect):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_picture_mode(option)
+
+
+class TVAmbientSleepTimerSelect(CoordinatorEntity[SamsungTizenCoordinator], SelectEntity):
+    """100% local sleep timer (Off / 1–4 hours) for Ambient Mode or normal TV watching."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "ambient_sleep_timer"
+
+    def __init__(self, coordinator: SamsungTizenCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_ambient_sleep_timer"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.tv_state.power == PowerState.ON
+
+    @property
+    def options(self) -> list[str]:
+        return self.coordinator.get_ambient_sleep_options()
+
+    @property
+    def current_option(self) -> str:
+        return self.coordinator.tv_state.ambient_sleep_timer
+
+    @property
+    def extra_state_attributes(self) -> dict[str, float]:
+        if self.coordinator.tv_state.ambient_sleep_ends_at is not None:
+            return {"ends_at": self.coordinator.tv_state.ambient_sleep_ends_at}
+        return {}
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_set_ambient_sleep_timer(option)
 
 
 class _BaseSoundbarSelect(CoordinatorEntity[SamsungTizenCoordinator], SelectEntity):
