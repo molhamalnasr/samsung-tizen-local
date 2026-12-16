@@ -26,7 +26,10 @@ from custom_components.samsung_tizen_local.const import DOMAIN
 from custom_components.samsung_tizen_local.coordinator import SamsungTizenCoordinator
 from custom_components.samsung_tizen_local.models import PowerState
 from custom_components.samsung_tizen_local.profiles import get_profile
-from custom_components.samsung_tizen_local.switch import SamsungTizenArtModeSwitch
+from custom_components.samsung_tizen_local.switch import (
+    SamsungTizenAmbientModeSwitch,
+    SamsungTizenArtModeSwitch,
+)
 from custom_components.samsung_tizen_local.switch import (
     async_setup_entry as async_setup_switch_entry,
 )
@@ -284,7 +287,7 @@ async def test_coordinator_frame_detection_switch_and_actions(tmp_path: Path) ->
     assert uploaded == {"content_id": "MY_F0042"}
     assert coord.tv_state.current_artwork_id == "MY_F0042"
 
-    # Non-Frame TV does not create a switch and rejects Art Mode actions cleanly
+    # Non-Frame TV creates Ambient Mode switch (not Art Mode) and rejects Art Mode actions
     non_frame = SamsungTizenCoordinator(
         hass,
         host="192.0.2.31",
@@ -296,7 +299,8 @@ async def test_coordinator_frame_detection_switch_and_actions(tmp_path: Path) ->
     hass.data[DOMAIN][non_frame_entry.entry_id] = non_frame
     non_frame_added: list[Any] = []
     await async_setup_switch_entry(hass, non_frame_entry, non_frame_added.extend)
-    assert non_frame_added == []
+    assert not any(isinstance(ent, SamsungTizenArtModeSwitch) for ent in non_frame_added)
+    assert any(isinstance(ent, SamsungTizenAmbientModeSwitch) for ent in non_frame_added)
 
     with pytest.raises(HomeAssistantError):
         await non_frame.async_list_art()

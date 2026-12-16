@@ -6,7 +6,7 @@
 
 const CARD_TYPE = "samsung-tizen-local-card";
 const DOMAIN = "samsung_tizen_local";
-const ALL_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings", "art"];
+const ALL_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings", "ambient", "art"];
 const DEFAULT_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings"];
 const SECTION_LABELS = {
   tv: "TV Controls & Volume",
@@ -15,6 +15,7 @@ const SECTION_LABELS = {
   remote: "Remote & Touchpad",
   input: "Input & Actions (URL, Keyboard, Alert, Camera)",
   settings: "TV Picture, Sound & Audio Output",
+  ambient: "Ambient Mode & Sleep Timer",
   art: "Frame Art Mode (The Frame TVs only)",
 };
 const DEFAULT_INPUT_TABS = ["url", "text", "alert", "camera"];
@@ -75,6 +76,7 @@ const ICONS = {
   close: `<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>`,
   send: `<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>`,
   art: `<svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>`,
+  ambient: `<svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h4v2h8v-2h4c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 12H4V6h16v10zM6.5 14l2.75-3.5 2 2.5 2.75-3.5L17.5 14h-11z"/></svg>`,
 };
 
 function esc(value) {
@@ -754,6 +756,10 @@ export class SamsungTizenLocalCard extends HTMLElement {
     const sbSt = sbId ? this._hass.states[sbId] : null;
     const artId = this._data?.tv?.art_mode_entity_id;
     const artSt = artId ? this._hass.states[artId] : null;
+    const ambId = this._data?.tv?.ambient_mode_entity_id;
+    const ambSt = ambId ? this._hass.states[ambId] : null;
+    const sleepId = this._data?.tv?.ambient_sleep_entity_id;
+    const sleepSt = sleepId ? this._hass.states[sleepId] : null;
     const key = [
       this._config.entity,
       st?.state,
@@ -766,6 +772,10 @@ export class SamsungTizenLocalCard extends HTMLElement {
       sbSt?.attributes?.source,
       artSt?.state,
       artSt?.attributes?.current_artwork_id,
+      ambSt?.state,
+      ambSt?.attributes?.previous_app,
+      sleepSt?.state,
+      sleepSt?.attributes?.ends_at,
     ].join("|");
     if (this._data !== null && key === this._lastFetchKey) {
       return;
@@ -1298,6 +1308,78 @@ export class SamsungTizenLocalCard extends HTMLElement {
     `;
   }
 
+  _renderAmbientSection(state) {
+    const tv = this._data?.tv;
+    if (!tv) return "";
+    const isOn = state.state !== "off" && state.state !== "unavailable";
+    const daemonConnected = Boolean(state.attributes.daemon_connected);
+    const ambEntity = tv.ambient_mode_entity_id;
+    const ambSt = ambEntity ? this._hass?.states?.[ambEntity] : null;
+    const ambientOn = ambSt ? ambSt.state === "on" : Boolean(tv.ambient_mode_on);
+    const prevAppName = ambSt?.attributes?.previous_app || tv.ambient_previous_app || "";
+    const returnLabel = ambientOn && prevAppName ? `Return to ${prevAppName}` : "Return to TV";
+
+    const sleepEntity = tv.ambient_sleep_entity_id;
+    const sleepSt = sleepEntity ? this._hass?.states?.[sleepEntity] : null;
+    const activeSleep =
+      sleepSt && sleepSt.state !== "unknown" && sleepSt.state !== "unavailable"
+        ? sleepSt.state
+        : tv.ambient_sleep_timer || "Off";
+    const sleepOpts =
+      Array.isArray(sleepSt?.attributes?.options) && sleepSt.attributes.options.length
+        ? sleepSt.attributes.options
+        : tv.ambient_sleep_options || ["Off", "1 hour", "2 hours", "3 hours", "4 hours"];
+    const endsAt = sleepSt?.attributes?.ends_at ?? tv.ambient_sleep_ends_at;
+    let sleepUntilLabel = "";
+    if (activeSleep !== "Off" && typeof endsAt === "number" && endsAt > Date.now() / 1000) {
+      const dt = new Date(endsAt * 1000);
+      const hh = String(dt.getHours()).padStart(2, "0");
+      const mm = String(dt.getMinutes()).padStart(2, "0");
+      sleepUntilLabel = `Off at ${hh}:${mm}`;
+    }
+
+    const shortSleep = (opt) => opt.replace(" hours", "h").replace(" hour", "h");
+
+    return `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title">
+            ${ICONS.ambient}
+            <span>Ambient Mode</span>
+            ${ambientOn && isOn ? `<span class="badge on">Active</span>` : ""}
+            ${sleepUntilLabel && isOn ? `<span class="badge">${esc(sleepUntilLabel)}</span>` : ""}
+          </div>
+          <button
+            class="btn compact ${ambientOn && isOn ? "active" : ""}"
+            type="button"
+            data-action="${ambientOn ? "ambient-exit" : "ambient-enter"}"
+            ${isOn ? "" : "disabled"}
+          >
+            ${ambientOn ? esc(returnLabel) : "Enter Ambient"}
+          </button>
+        </div>
+
+        <div class="pill-row" style="margin-bottom:10px">
+          <button class="pill ${ambientOn && isOn ? "active" : ""}" type="button" data-action="ambient-enter" ${isOn ? "" : "disabled"}>Ambient Mode</button>
+          <button class="pill" type="button" data-action="ambient-exit" ${isOn ? "" : "disabled"}>${esc(returnLabel)}</button>
+          <button class="pill" type="button" data-action="ambient-settings" ${isOn && daemonConnected ? "" : "disabled"} title="Open Ambient Settings on TV (Auto Brightness)">Ambient Settings</button>
+        </div>
+
+        <div class="setting-item">
+          <label class="setting-label">Sleep After</label>
+          <div class="pill-row">
+            ${sleepOpts
+              .map(
+                (opt) =>
+                  `<button class="pill ${opt === activeSleep ? "active" : ""}" type="button" data-ambient-sleep="${esc(opt)}" ${isOn ? "" : "disabled"}>${esc(shortSleep(opt))}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   _renderArtSection(state) {
     const tv = this._data?.tv;
     if (!tv) return "";
@@ -1461,6 +1543,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
         if (sec === "remote") return this._renderRemoteSection(state);
         if (sec === "input") return this._renderInputSection(state);
         if (sec === "settings") return this._renderSettingsSection(state);
+        if (sec === "ambient") return this._renderAmbientSection(state);
         if (sec === "art") return this._renderArtSection(state);
         return "";
       })
@@ -1533,6 +1616,34 @@ export class SamsungTizenLocalCard extends HTMLElement {
           }
         } else if (act === "art-load") {
           this._loadArtGallery();
+        } else if (act === "ambient-enter") {
+          const ambEntity = this._data?.tv?.ambient_mode_entity_id;
+          if (ambEntity) {
+            this._callService("switch", "turn_on", { entity_id: ambEntity });
+          } else {
+            this._sendKey("KEY_AMBIENT");
+          }
+          this._showToast("Opening Ambient Mode...");
+        } else if (act === "ambient-exit") {
+          const ambEntity = this._data?.tv?.ambient_mode_entity_id;
+          const prevApp =
+            (ambEntity ? this._hass.states[ambEntity]?.attributes?.previous_app : null) ||
+            this._data?.tv?.ambient_previous_app ||
+            "";
+          if (ambEntity) {
+            this._callService("switch", "turn_off", { entity_id: ambEntity });
+          } else {
+            this._sendKey("KEY_EXIT");
+          }
+          this._showToast(prevApp ? `Returning to ${prevApp}...` : "Returning to TV mode...");
+        } else if (act === "ambient-settings") {
+          const appId = this._data?.tv?.ambient_settings_app_id || "com.samsung.tv.ambientsetting";
+          this._callService("media_player", "play_media", {
+            entity_id: this._config.entity,
+            media_content_type: "app",
+            media_content_id: appId,
+          });
+          this._showToast("Opening Ambient Settings on TV...");
         }
       });
     });
@@ -1848,6 +1959,23 @@ export class SamsungTizenLocalCard extends HTMLElement {
         }
       });
     }
+
+    // Ambient Mode sleep timer pills
+    root.querySelectorAll("[data-ambient-sleep]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const sleepEntity = this._data?.tv?.ambient_sleep_entity_id;
+        const opt = el.dataset.ambientSleep;
+        if (sleepEntity) {
+          this._callService("select", "select_option", {
+            entity_id: sleepEntity,
+            option: opt,
+          });
+          this._showToast(
+            opt === "Off" ? "Sleep timer cancelled." : `TV will power off after ${opt}.`
+          );
+        }
+      });
+    });
 
     // TV Settings selects
     root.querySelectorAll("[data-tv-setting]").forEach((sel) => {

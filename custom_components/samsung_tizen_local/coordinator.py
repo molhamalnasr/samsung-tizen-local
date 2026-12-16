@@ -56,6 +56,10 @@ from .camera_proxy import (
     resolve_local_base_url,
 )
 from .const import (
+    AMBIENT_MODE_APP_IDS,
+    AMBIENT_SETTINGS_APP_ID,
+    AMBIENT_SLEEP_OPTIONS,
+    AMBIENT_SLEEP_SECONDS,
     DEFAULT_AGENT_APP_ID,
     DEFAULT_HDMI_SOURCES,
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -207,6 +211,12 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._last_selected_external_speaker: str | None = None
         self._restore_task: asyncio.Task[Any] | None = None
         self._display_restore_task: asyncio.Task[Any] | None = None
+        self._ambient_sleep_task: asyncio.Task[Any] | None = None
+        self._ambient_restore_task: asyncio.Task[Any] | None = None
+        self._ambient_prev_app_id: str | None = None
+        self._ambient_prev_app_name: str | None = None
+        self._ambient_entered_ts: float = 0.0
+        self._last_user_app: tuple[str, str, float] | None = None
         self._display_active: bool = False
         self._display_restore_enabled: bool = False
         self._display_prev_app_id: str | None = None
@@ -310,6 +320,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 await self._restore_task
         self._restore_task = None
         self._cancel_display_restore_task()
+        self._cancel_ambient_sleep_timer()
+        self._cancel_ambient_restore_task()
         self._revoke_display_tokens()
         if self.agent_client is not None:
             await self.agent_client.async_stop()
@@ -375,6 +387,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             if self.tv_state.power != PowerState.ON:
                 self.tv_state.foreground_app = None
                 self.tv_state.running_apps = []
+                self.tv_state.ambient_mode_on = False
+                self._clear_ambient_prev_app(clear_recent=True)
+                self._cancel_ambient_sleep_timer()
+                self._cancel_ambient_restore_task()
                 self.tv_state.playback_state = None
                 self.tv_state.playback_rate = None
         elif ev_type == "app_changed":
@@ -407,14 +423,47 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.power = PowerState.OFF
 
     def _apply_apps_payload(self, fg_raw: Any, running_raw: Any) -> None:
-        fg = AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
-        self.tv_state.foreground_app = fg
-        if fg is not None and (is_tizentube_app(fg.app_id) or is_official_youtube_app(fg.app_id)):
-            self.tv_state.last_youtube_app_id = fg.app_id
         if isinstance(running_raw, list):
             self.tv_state.running_apps = [
                 AppInfo.from_dict(item) for item in running_raw if isinstance(item, dict)
             ]
+        fg = AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
+        ambient_app = next(
+            (app for app in self.tv_state.running_apps if app.app_id in AMBIENT_MODE_APP_IDS),
+            None,
+        )
+        was_ambient = self.tv_state.ambient_mode_on
+        if fg is None and ambient_app is not None and self.tv_state.power == PowerState.ON:
+            if not was_ambient and self._ambient_prev_app_id is None:
+                self._capture_ambient_prev_app(allow_recent_fallback=True)
+            self.tv_state.ambient_mode_on = True
+            self.tv_state.foreground_app = AppInfo(
+                app_id=ambient_app.app_id,
+                name="Ambient Mode",
+                package_id=ambient_app.package_id or ambient_app.app_id,
+                visible=True,
+            )
+        elif (
+            fg is None
+            and was_ambient
+            and self.tv_state.power == PowerState.ON
+            and (time.monotonic() - self._ambient_entered_ts) < 6.0
+        ):
+            # Ignore brief fg=None gap while Tizen hides the previous app before
+            # com.samsung.tv.ambientsetting appears in running_apps (~1-4s on QLED).
+            self.tv_state.ambient_mode_on = True
+        else:
+            self.tv_state.ambient_mode_on = False
+            self.tv_state.foreground_app = fg
+            if fg is not None:
+                if fg.app_id not in AMBIENT_MODE_APP_IDS and fg.app_id != self.agent_app_id:
+                    resolved_id = self._resolve_launchable_app_id(fg)
+                    self._last_user_app = (resolved_id, fg.name, time.monotonic())
+                self._clear_ambient_prev_app()
+            elif was_ambient:
+                self._clear_ambient_prev_app()
+        if fg is not None and (is_tizentube_app(fg.app_id) or is_official_youtube_app(fg.app_id)):
+            self.tv_state.last_youtube_app_id = fg.app_id
 
     async def async_refresh_apps(self) -> None:
         """Fetch installed apps list, capabilities, store IDs, and version from the On-TV Agent."""
@@ -446,6 +495,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.power = PowerState.OFF
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
+            self.tv_state.ambient_mode_on = False
+            self._clear_ambient_prev_app(clear_recent=True)
+            self._cancel_ambient_sleep_timer()
+            self._cancel_ambient_restore_task()
             self.tv_state.playback_state = None
             self.tv_state.playback_rate = None
             self.tv_state.ip_control_connected = False
@@ -478,6 +531,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if self.tv_state.power != PowerState.ON:
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
+            self.tv_state.ambient_mode_on = False
+            self._clear_ambient_prev_app(clear_recent=True)
+            self._cancel_ambient_sleep_timer()
+            self._cancel_ambient_restore_task()
             self.tv_state.playback_state = None
             self.tv_state.playback_rate = None
             await self._poll_art_mode()
@@ -669,6 +726,179 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.art_mode_on = True
         self.async_set_updated_data(self.tv_state)
         return {"content_id": content_id}
+
+    # -- Ambient Mode & Local Sleep Timer ------------------------------------
+
+    @property
+    def ambient_previous_app_id(self) -> str | None:
+        return self._ambient_prev_app_id
+
+    @property
+    def ambient_previous_app_name(self) -> str | None:
+        return self._ambient_prev_app_name
+
+    def _resolve_launchable_app_id(self, app: AppInfo) -> str:
+        """Prefer the native installed Tizen app_id over a numeric store_id when launching.
+
+        Never match solely by package_id because multiple Samsung apps can share a single
+        package (e.g. YouTube, YouTube Kids, and YouTube TV all share com.samsung.tv.cobalt).
+        """
+        for installed in self.tv_state.installed_apps:
+            if installed.app_id == app.app_id:
+                return installed.app_id
+        if app.name:
+            name_lower = app.name.casefold()
+            name_matches = [
+                installed
+                for installed in self.tv_state.installed_apps
+                if installed.name and installed.name.casefold() == name_lower
+            ]
+            if len(name_matches) == 1:
+                return name_matches[0].app_id
+            if len(name_matches) > 1 and app.package_id:
+                for installed in name_matches:
+                    if installed.package_id == app.package_id:
+                        return installed.app_id
+            if name_matches:
+                return name_matches[0].app_id
+        return app.app_id
+
+    def _clear_ambient_prev_app(self, *, clear_recent: bool = False) -> None:
+        self._ambient_prev_app_id = None
+        self._ambient_prev_app_name = None
+        if clear_recent:
+            self._last_user_app = None
+
+    def _cancel_ambient_restore_task(self) -> None:
+        if self._ambient_restore_task is not None and not self._ambient_restore_task.done():
+            self._ambient_restore_task.cancel()
+        self._ambient_restore_task = None
+
+    def _capture_ambient_prev_app(self, *, allow_recent_fallback: bool = False) -> None:
+        """Remember the active foreground app before entering Ambient Mode."""
+        fg = self.tv_state.foreground_app
+        if (
+            fg is not None
+            and fg.app_id
+            and fg.app_id not in AMBIENT_MODE_APP_IDS
+            and fg.app_id != self.agent_app_id
+        ):
+            self._ambient_prev_app_id = self._resolve_launchable_app_id(fg)
+            self._ambient_prev_app_name = fg.name
+            return
+        if allow_recent_fallback and self._last_user_app is not None:
+            app_id, app_name, ts = self._last_user_app
+            if (time.monotonic() - ts) <= 10.0:
+                self._ambient_prev_app_id = app_id
+                self._ambient_prev_app_name = app_name
+                return
+        self._clear_ambient_prev_app()
+
+    def _cancel_ambient_sleep_timer(self) -> None:
+        if self._ambient_sleep_task is not None and not self._ambient_sleep_task.done():
+            self._ambient_sleep_task.cancel()
+        self._ambient_sleep_task = None
+        self.tv_state.ambient_sleep_timer = "Off"
+        self.tv_state.ambient_sleep_ends_at = None
+
+    async def async_enter_ambient_mode(self) -> None:
+        """Enter Samsung Ambient Mode via KEY_AMBIENT over :8002."""
+        self._cancel_ambient_restore_task()
+        if not self.tv_state.ambient_mode_on:
+            self._capture_ambient_prev_app()
+        self._ambient_entered_ts = time.monotonic()
+        await self.async_send_key("KEY_AMBIENT")
+        self.tv_state.ambient_mode_on = True
+        self.async_set_updated_data(self.tv_state)
+
+    async def _async_restore_post_ambient_app(self, prev_app_id: str) -> None:
+        """Wait for Ambient Mode to finish tearing down on the TV, then relaunch prev_app_id."""
+        try:
+            if self.agent_client is not None and self.agent_client.connected:
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    still_ambient = any(
+                        app.app_id in AMBIENT_MODE_APP_IDS for app in self.tv_state.running_apps
+                    )
+                    if not still_ambient:
+                        break
+                    await asyncio.sleep(0.15)
+                await asyncio.sleep(0.5)
+            else:
+                await asyncio.sleep(1.8)
+            if self.tv_state.power != PowerState.ON or self.tv_state.ambient_mode_on:
+                return
+            await self.async_launch_app(prev_app_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Post-ambient app restore (%s) skipped: %s", prev_app_id, exc)
+        finally:
+            self._ambient_restore_task = None
+
+    async def async_exit_ambient_mode(self) -> None:
+        """Return from Samsung Ambient Mode back to the previous app or TV mode."""
+        self._cancel_ambient_restore_task()
+        prev_app_id = self._ambient_prev_app_id
+        self._clear_ambient_prev_app()
+        self._ambient_entered_ts = 0.0
+        await self.async_send_key("KEY_EXIT")
+        self.tv_state.ambient_mode_on = False
+        if (
+            self.tv_state.foreground_app is not None
+            and self.tv_state.foreground_app.app_id in AMBIENT_MODE_APP_IDS
+        ):
+            self.tv_state.foreground_app = None
+        self.async_set_updated_data(self.tv_state)
+        if prev_app_id:
+            self._ambient_restore_task = self.hass.async_create_task(
+                self._async_restore_post_ambient_app(prev_app_id)
+            )
+
+    async def async_open_ambient_settings(self) -> None:
+        """Open the TV's Ambient Settings screen via On-TV Agent (fallback KEY_AMBIENT)."""
+        if self.agent_client is not None and self.agent_client.connected:
+            try:
+                await self.agent_client.async_launch_app(AMBIENT_SETTINGS_APP_ID)
+                return
+            except TizenAgentError as exc:
+                _LOGGER.debug(
+                    "Launching %s failed, falling back to KEY_AMBIENT: %s",
+                    AMBIENT_SETTINGS_APP_ID,
+                    exc,
+                )
+        await self.async_send_key("KEY_AMBIENT")
+
+    def get_ambient_sleep_options(self) -> list[str]:
+        return list(AMBIENT_SLEEP_OPTIONS)
+
+    async def async_set_ambient_sleep_timer(self, option: str) -> None:
+        """Arm or cancel the 100% local sleep timer (Off / 1–4 hours)."""
+        if option not in AMBIENT_SLEEP_SECONDS:
+            raise HomeAssistantError(
+                f"Invalid sleep timer option {option!r}; expected one of {AMBIENT_SLEEP_OPTIONS}."
+            )
+        self._cancel_ambient_sleep_timer()
+        seconds = AMBIENT_SLEEP_SECONDS[option]
+        if seconds > 0:
+            self.tv_state.ambient_sleep_timer = option
+            self.tv_state.ambient_sleep_ends_at = time.time() + seconds
+
+            async def _sleep_and_power_off(delay_s: float) -> None:
+                try:
+                    await asyncio.sleep(delay_s)
+                    self.tv_state.ambient_sleep_timer = "Off"
+                    self.tv_state.ambient_sleep_ends_at = None
+                    self._ambient_sleep_task = None
+                    if self.tv_state.power == PowerState.ON:
+                        await self.async_power_off()
+                    else:
+                        self.async_set_updated_data(self.tv_state)
+                except asyncio.CancelledError:
+                    raise
+
+            self._ambient_sleep_task = self.hass.async_create_task(_sleep_and_power_off(seconds))
+        self.async_set_updated_data(self.tv_state)
 
     async def _poll_soundbar(self) -> None:
         if self.soundbar_client is not None and self.soundbar_state is not None:

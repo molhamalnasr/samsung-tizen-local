@@ -25,9 +25,17 @@
         "default": "mdi:message-badge"
       }
     },
+    "select": {
+      "ambient_sleep_timer": {
+        "default": "mdi:timer-outline"
+      }
+    },
     "switch": {
       "art_mode": {
         "default": "mdi:image-frame"
+      },
+      "ambient_mode": {
+        "default": "mdi:television-ambient-light"
       }
     },
     "update": {

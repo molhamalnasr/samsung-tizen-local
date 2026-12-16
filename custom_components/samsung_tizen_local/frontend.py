@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DEFAULT_HDMI_SOURCES, DOMAIN
+from .const import AMBIENT_SETTINGS_APP_ID, DEFAULT_HDMI_SOURCES, DOMAIN
 from .coordinator import SamsungTizenCoordinator, is_user_launchable_app
 from .logos import (
     LOGO_URL_BASE,
@@ -115,6 +115,12 @@ async def _build_card_payload(
         if coord.capabilities.frame_tv_support
         else None
     )
+    ambient_mode_entity_id = (
+        _find_entity_id(hass, "switch", f"{entry_id}_ambient_mode")
+        if not coord.capabilities.frame_tv_support
+        else None
+    )
+    ambient_sleep_entity_id = _find_entity_id(hass, "select", f"{entry_id}_ambient_sleep_timer")
 
     return {
         "sources": list(DEFAULT_HDMI_SOURCES),
@@ -161,6 +167,14 @@ async def _build_card_payload(
             "art_mode_on": tv.art_mode_on,
             "current_artwork_id": tv.current_artwork_id,
             "art_mode_entity_id": art_mode_entity_id,
+            "ambient_mode_on": tv.ambient_mode_on,
+            "ambient_mode_entity_id": ambient_mode_entity_id,
+            "ambient_previous_app": coord.ambient_previous_app_name,
+            "ambient_settings_app_id": AMBIENT_SETTINGS_APP_ID,
+            "ambient_sleep_timer": tv.ambient_sleep_timer,
+            "ambient_sleep_ends_at": tv.ambient_sleep_ends_at,
+            "ambient_sleep_entity_id": ambient_sleep_entity_id,
+            "ambient_sleep_options": coord.get_ambient_sleep_options(),
         },
         "soundbar": (
             {
