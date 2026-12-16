@@ -501,3 +501,115 @@ dismiss_display:
       required: false
       selector:
         text:
+
+list_art:
+  name: List Frame artworks
+  description: >-
+    Return the list of stored artworks (with content_id, dimensions, and matte_id) plus current
+    Art Mode status on a Samsung The Frame TV.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    category:
+      name: Category filter
+      description: Optional Samsung Art category ID filter (for example MY-C0002 for My Photos).
+      required: false
+      example: "MY-C0002"
+      selector:
+        text:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+select_art:
+  name: Select Frame artwork
+  description: Select a stored artwork by content_id on a Samsung The Frame TV (and optionally change its matte border).
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    content_id:
+      name: Artwork content ID
+      description: Artwork identifier returned by list_art or upload_art (for example MY_F0001 or SAM-S0700).
+      required: true
+      example: "MY_F0001"
+      selector:
+        text:
+    show:
+      name: Display immediately
+      description: Switch into Art Mode and display the selected artwork immediately.
+      required: false
+      default: true
+      selector:
+        boolean:
+    matte_id:
+      name: Matte border
+      description: Optional Frame matte border ID (for example none, shadowbox_polar, modern_warm).
+      required: false
+      example: "shadowbox_polar"
+      selector:
+        text:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:
+
+upload_art:
+  name: Upload Frame artwork
+  description: >-
+    Upload a JPEG or PNG image (up to 25 MB) from a URL, media-source:// URI, or local HA file path
+    directly into My Photos on a Samsung The Frame TV and return its new content_id.
+  target:
+    entity:
+      integration: samsung_tizen_local
+      domain: media_player
+  fields:
+    image_url:
+      name: Image URL
+      description: HTTP(S) image URL, /local/... path, or media-source:// URI to upload.
+      required: false
+      example: "media-source://media_source/local/artwork.jpg"
+      selector:
+        text:
+    file_path:
+      name: Local file path
+      description: Optional local JPEG/PNG file path allowed in Home Assistant (used if image_url is omitted).
+      required: false
+      example: "/media/artwork.jpg"
+      selector:
+        text:
+    matte_id:
+      name: Matte border
+      description: Frame matte border for landscape display (for example none, shadowbox_polar, modern_warm).
+      required: false
+      default: "none"
+      selector:
+        text:
+    portrait_matte_id:
+      name: Portrait matte border
+      description: Frame matte border when the TV is rotated to portrait orientation.
+      required: false
+      default: "none"
+      selector:
+        text:
+    show:
+      name: Show after upload
+      description: Automatically select and display the newly uploaded artwork in Art Mode.
+      required: false
+      default: true
+      selector:
+        boolean:
+    host:
+      name: TV IP address
+      description: Optional target TV IP if not using entity target.
+      required: false
+      selector:
+        text:

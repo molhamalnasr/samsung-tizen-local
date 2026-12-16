@@ -75,6 +75,7 @@ class TVCapabilities:
     ip_control_picture_mode: bool | None = None
     upnp_volume_available: bool | None = None
     ws_remote_available: bool = False
+    frame_tv_support: bool = False
     agent_available: bool = False
     agent_capabilities: dict[str, Any] = field(default_factory=dict)
 
@@ -103,6 +104,8 @@ class TVState:
     playback_rate: int | None = None
     agent_version: str | None = None
     last_youtube_app_id: str | None = None
+    art_mode_on: bool | None = None
+    current_artwork_id: str | None = None
     daemon_connected: bool = False
     ip_control_connected: bool = False
     model: str = ""

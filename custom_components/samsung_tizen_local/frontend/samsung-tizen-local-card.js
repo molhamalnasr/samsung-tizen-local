@@ -6,6 +6,7 @@
 
 const CARD_TYPE = "samsung-tizen-local-card";
 const DOMAIN = "samsung_tizen_local";
+const ALL_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings", "art"];
 const DEFAULT_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings"];
 const SECTION_LABELS = {
   tv: "TV Controls & Volume",
@@ -14,6 +15,7 @@ const SECTION_LABELS = {
   remote: "Remote & Touchpad",
   input: "Input & Actions (URL, Keyboard, Alert, Camera)",
   settings: "TV Picture, Sound & Audio Output",
+  art: "Frame Art Mode (The Frame TVs only)",
 };
 const DEFAULT_INPUT_TABS = ["url", "text", "alert", "camera"];
 const INPUT_TAB_LABELS = {
@@ -28,6 +30,14 @@ const INPUT_TAB_SHORT = {
   alert: "TV Alert",
   camera: "Camera",
 };
+const MATTE_OPTIONS = [
+  { value: "none", label: "No matte" },
+  { value: "modern_warm", label: "Modern · Warm" },
+  { value: "modern_polar", label: "Modern · Polar" },
+  { value: "shadowbox_polar", label: "Shadowbox · Polar" },
+  { value: "shadowbox_sand", label: "Shadowbox · Sand" },
+  { value: "flexible_warm", label: "Flexible · Warm" },
+];
 
 const TILE_PALETTE = [
   "#e53935",
@@ -64,6 +74,7 @@ const ICONS = {
   download: `<svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>`,
   close: `<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>`,
   send: `<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>`,
+  art: `<svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>`,
 };
 
 function esc(value) {
@@ -99,7 +110,7 @@ function normalizeSections(raw) {
   if (!Array.isArray(raw) || raw.length === 0) {
     return [...DEFAULT_SECTIONS];
   }
-  const allowed = new Set(DEFAULT_SECTIONS);
+  const allowed = new Set(ALL_SECTIONS);
   const out = raw.filter((s) => allowed.has(s));
   return out.length ? out : [...DEFAULT_SECTIONS];
 }
@@ -576,6 +587,11 @@ export class SamsungTizenLocalCard extends HTMLElement {
     this._alertSeverity = "info";
     this._selectedCamera = "";
     this._inputText = "";
+    this._artList = null;
+    this._loadingArt = false;
+    this._uploadingArt = false;
+    this._artMatte = "none";
+    this._artUploadUrl = "";
     this._toast = "";
     this._toastError = false;
     this._toastTimer = null;
@@ -613,7 +629,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
               multiple: true,
               reorder: true,
               mode: "list",
-              options: DEFAULT_SECTIONS.map((value) => ({
+              options: ALL_SECTIONS.map((value) => ({
                 value,
                 label: SECTION_LABELS[value],
               })),
@@ -644,7 +660,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       },
       computeHelper: (field) => {
         if (field.name === "sections") {
-          return "Toggle or drag to reorder card sections.";
+          return "Toggle or drag to reorder card sections. Frame Art Mode requires a Samsung The Frame TV.";
         }
         if (field.name === "input_tabs") {
           return 'Controls which tabs appear in the "Input & Actions" section. Has no effect if "Input & Actions" is not enabled above.';
@@ -662,9 +678,16 @@ export class SamsungTizenLocalCard extends HTMLElement {
         entry.entity_id.startsWith("media_player.") &&
         !entry.entity_id.includes("soundbar")
     );
+    const hasArtSwitch = entities.some(
+      (entry) =>
+        entry.platform === DOMAIN &&
+        entry.entity_id.startsWith("switch.") &&
+        entry.entity_id.endsWith("_art_mode")
+    );
+    const sections = hasArtSwitch ? [...ALL_SECTIONS] : [...DEFAULT_SECTIONS];
     return {
       entity: tv ? tv.entity_id : "",
-      sections: [...DEFAULT_SECTIONS],
+      sections,
       input_tabs: [...DEFAULT_INPUT_TABS],
     };
   }
@@ -729,6 +752,8 @@ export class SamsungTizenLocalCard extends HTMLElement {
     const st = this._hass.states[this._config.entity];
     const sbId = this._data?.soundbar?.entity_id;
     const sbSt = sbId ? this._hass.states[sbId] : null;
+    const artId = this._data?.tv?.art_mode_entity_id;
+    const artSt = artId ? this._hass.states[artId] : null;
     const key = [
       this._config.entity,
       st?.state,
@@ -739,6 +764,8 @@ export class SamsungTizenLocalCard extends HTMLElement {
       sbSt?.state,
       sbSt?.attributes?.sound_mode,
       sbSt?.attributes?.source,
+      artSt?.state,
+      artSt?.attributes?.current_artwork_id,
     ].join("|");
     if (this._data !== null && key === this._lastFetchKey) {
       return;
@@ -813,6 +840,29 @@ export class SamsungTizenLocalCard extends HTMLElement {
       this._showToast(err?.message || "Failed to download app logos.", true);
     } finally {
       this._downloadingLogos = false;
+      this._render();
+    }
+  }
+
+  async _loadArtGallery() {
+    if (this._loadingArt || !this._hass) return;
+    this._loadingArt = true;
+    this._render();
+    try {
+      const res = await this._hass.callWS({
+        type: `${DOMAIN}/list_art`,
+        entity_id: this._config.entity,
+      });
+      this._artList = Array.isArray(res?.artworks) ? res.artworks : [];
+      if (this._data?.tv) {
+        if (typeof res?.art_mode === "boolean") this._data.tv.art_mode_on = res.art_mode;
+        if (res?.current_artwork_id) this._data.tv.current_artwork_id = res.current_artwork_id;
+      }
+      this._showToast(`Loaded ${this._artList.length} artwork${this._artList.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      this._showToast(err?.message || "Could not load Frame artworks.", true);
+    } finally {
+      this._loadingArt = false;
       this._render();
     }
   }
@@ -1248,6 +1298,88 @@ export class SamsungTizenLocalCard extends HTMLElement {
     `;
   }
 
+  _renderArtSection(state) {
+    const tv = this._data?.tv;
+    if (!tv) return "";
+    if (!tv.frame_tv_support) {
+      return `
+        <div class="section">
+          <div class="section-header">
+            <div class="section-title">
+              ${ICONS.art}
+              <span>Frame Art Mode</span>
+              <span class="badge">Not Supported</span>
+            </div>
+          </div>
+          <div class="empty-msg">
+            This TV does not support Samsung The Frame Art Mode (<code>FrameTVSupport</code> is disabled).
+            Uncheck <strong>Frame Art Mode</strong> in the card editor to hide this section.
+          </div>
+        </div>
+      `;
+    }
+    const artSwitchId = tv.art_mode_entity_id;
+    const artSwitchSt = artSwitchId ? this._hass?.states?.[artSwitchId] : null;
+    const artOn = artSwitchSt ? artSwitchSt.state === "on" : Boolean(tv.art_mode_on);
+    const currentId = artSwitchSt?.attributes?.current_artwork_id || tv.current_artwork_id || "";
+    const reachable = state.state !== "unavailable" && tv.power !== "off";
+
+    return `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title">
+            ${ICONS.art}
+            <span>Frame Art Mode</span>
+            ${artOn ? `<span class="badge on">Active</span>` : ""}
+            ${currentId ? `<span class="badge">${esc(currentId)}</span>` : ""}
+          </div>
+          <button class="btn compact ${artOn ? "active" : ""}" data-action="art-toggle" ${reachable ? "" : "disabled"}>
+            ${artOn ? "Art Mode On" : "Art Mode Off"}
+          </button>
+        </div>
+
+        <div class="input-bar" style="margin-bottom:8px">
+          <button class="btn compact" type="button" data-action="art-load" ${!reachable || this._loadingArt ? "disabled" : ""}>
+            ${this._loadingArt ? "Loading..." : "Load Gallery"}
+          </button>
+          <select id="art-matte-select" title="Matte border" style="flex:1" ${reachable ? "" : "disabled"}>
+            ${MATTE_OPTIONS.map(
+              (m) =>
+                `<option value="${esc(m.value)}" ${m.value === this._artMatte ? "selected" : ""}>${esc(m.label)}</option>`
+            ).join("")}
+          </select>
+        </div>
+
+        ${
+          Array.isArray(this._artList) && this._artList.length
+            ? `<div class="pill-row" style="margin-bottom:10px;max-height:110px;overflow:auto">
+                ${this._artList
+                  .slice(0, 32)
+                  .map(
+                    (a) =>
+                      `<button class="pill ${a.content_id === currentId ? "active" : ""}" data-art-id="${esc(a.content_id)}" ${reachable ? "" : "disabled"}>${esc(a.content_id)}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+
+        <form class="input-bar" id="art-upload-form">
+          <input
+            type="text"
+            id="art-upload-input"
+            value="${esc(this._artUploadUrl)}"
+            placeholder="Upload JPEG/PNG URL or media-source://..."
+            ${reachable && !this._uploadingArt ? "" : "disabled"}
+          >
+          <button class="btn compact" type="submit" ${reachable && !this._uploadingArt ? "" : "disabled"}>
+            ${this._uploadingArt ? "Uploading..." : "Upload"}
+          </button>
+        </form>
+      </div>
+    `;
+  }
+
   _renderSettingsSection(state) {
     const tv = this._data?.tv;
     if (!tv || !tv.ip_control_connected) return "";
@@ -1329,6 +1461,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
         if (sec === "remote") return this._renderRemoteSection(state);
         if (sec === "input") return this._renderInputSection(state);
         if (sec === "settings") return this._renderSettingsSection(state);
+        if (sec === "art") return this._renderArtSection(state);
         return "";
       })
       .filter(Boolean)
@@ -1390,7 +1523,17 @@ export class SamsungTizenLocalCard extends HTMLElement {
         } else if (act === "dismiss-display") {
           this._callService(DOMAIN, "dismiss_display", { entity_id: this._config.entity });
           this._showToast("Dismissed TV display.");
-
+        } else if (act === "art-toggle") {
+          const artEntity = this._data?.tv?.art_mode_entity_id;
+          if (artEntity) {
+            const artOn = this._hass.states[artEntity]?.state === "on";
+            this._callService("switch", artOn ? "turn_off" : "turn_on", {
+              entity_id: artEntity,
+            });
+          }
+        } else if (act === "art-load") {
+          this._loadArtGallery();
+        }
       });
     });
 
@@ -1656,6 +1799,56 @@ export class SamsungTizenLocalCard extends HTMLElement {
       });
     }
 
+    // Frame Art Mode gallery & upload
+    const matteSel = root.getElementById("art-matte-select");
+    if (matteSel) {
+      matteSel.addEventListener("change", () => {
+        this._artMatte = matteSel.value;
+      });
+    }
+    root.querySelectorAll("[data-art-id]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const cid = el.dataset.artId;
+        await this._callService(DOMAIN, "select_art", {
+          entity_id: this._config.entity,
+          content_id: cid,
+          show: true,
+          matte_id: this._artMatte,
+        });
+        this._showToast(`Selected artwork ${cid}.`);
+      });
+    });
+    const artInput = root.getElementById("art-upload-input");
+    if (artInput) {
+      artInput.addEventListener("input", () => {
+        this._artUploadUrl = artInput.value;
+      });
+    }
+    const artForm = root.getElementById("art-upload-form");
+    if (artForm) {
+      artForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const url = (this._artUploadUrl || "").trim();
+        if (!url || this._uploadingArt) return;
+        this._uploadingArt = true;
+        this._render();
+        try {
+          await this._callService(DOMAIN, "upload_art", {
+            entity_id: this._config.entity,
+            image_url: url,
+            matte_id: this._artMatte,
+            show: true,
+          });
+          this._artUploadUrl = "";
+          this._showToast("Artwork uploaded to The Frame.");
+          await this._loadArtGallery();
+        } finally {
+          this._uploadingArt = false;
+          this._render();
+        }
+      });
+    }
+
     // TV Settings selects
     root.querySelectorAll("[data-tv-setting]").forEach((sel) => {
       sel.addEventListener("change", () => {
@@ -1681,7 +1874,7 @@ if (!window.customCards.some((card) => card.type === CARD_TYPE)) {
     type: CARD_TYPE,
     name: "Samsung Tizen Local",
     description:
-      "All-in-one local remote, touchpad, keyboard, URL/YouTube launcher, TV alerts & live cameras, app logo grid, TV settings, and linked Q-Series soundbar controls.",
+      "All-in-one local remote, touchpad, keyboard, URL/YouTube launcher, TV alerts & live cameras, app logo grid, TV settings, Frame Art Mode, and linked Q-Series soundbar controls.",
     preview: true,
   });
 }

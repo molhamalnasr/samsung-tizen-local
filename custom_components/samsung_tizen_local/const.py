@@ -80,6 +80,7 @@ PLATFORMS = [
     "media_player",
     "remote",
     "select",
+    "switch",
     "binary_sensor",
     "sensor",
     "button",

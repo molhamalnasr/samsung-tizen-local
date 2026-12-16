@@ -25,6 +25,11 @@
         "default": "mdi:message-badge"
       }
     },
+    "switch": {
+      "art_mode": {
+        "default": "mdi:image-frame"
+      }
+    },
     "update": {
       "on_tv_agent": {
         "default": "mdi:package-up"
@@ -61,6 +66,15 @@
     },
     "dismiss_display": {
       "service": "mdi:close-circle-outline"
+    },
+    "list_art": {
+      "service": "mdi:image-multiple"
+    },
+    "select_art": {
+      "service": "mdi:image-check"
+    },
+    "upload_art": {
+      "service": "mdi:image-plus"
     }
   }
 }

@@ -176,3 +176,18 @@ Supported `cmd` values:
 - **YouTube Deep Links (`open_url`):**
   - **TizenTube (`tizentube` / `auto`):** 100% local via On-TV Agent `launch_app` with `ApplicationControlData("module", [JSON.stringify({moduleName: "@foxreis/tizentube", moduleType: "npm", args: "v=...&list=...&t=..."})])`.
   - **Official YouTube (`youtube` / `auto`):** Local DIAL launch (`POST http://<tv>:7678/ws/apps/YouTube`) to obtain `<screenId>`, followed by YouTube Lounge `get_lounge_token_batch` → `bc/bind` → `setPlaylist`.
+
+---
+
+## 6. Samsung The Frame Art Mode (`com.samsung.art-app`, Port `8002`)
+
+- **Auto-Detection:** `:8001/api/v2/` reports `device.FrameTVSupport == "true"`.
+- **Channel:** `wss://<tv_ip>:8002/api/v2/channels/com.samsung.art-app?name=<b64>&token=<ws_token>`. Wait for `ms.channel.ready` (capturing any rotated token from `ms.channel.connect`).
+- **Request / Reply Framing:**
+  - Emit `ms.channel.emit` with `event: "art_app_request"`, `to: "host"`, and JSON-encoded `data` carrying `"request"`, `"id"`, and `"request_id"` (dual IDs ensure compatibility across both pre-2022 and 2022–2025+ Frame models).
+  - Match incoming `d2d_service_message` frames whose decoded JSON `request_id` (or `id`) matches the request UUID.
+- **Supported Operations:** `get_artmode_status`, `set_artmode_status`, `get_current_artwork`, `get_content_list`, `select_image`, `change_matte`, `delete_image_list`, and `send_image`.
+- **Binary D2D Artwork Upload (`send_image`):**
+  1. Emit `send_image` with `file_type` (`jpg` / `png`), `file_size`, `matte_id`, `portrait_matte_id`, and `conn_info: {"d2d_mode": "socket", ...}`.
+  2. Wait for `ready_to_use` containing `conn_info: {"ip", "port", "key", "secured"}`.
+  3. Open a raw TCP socket (wrapped with `ssl.SSLContext` **without SNI** when `secured` is true), write a 4-byte big-endian header length + UTF-8 JSON header (`fileLength`, `fileType`, `secKey`) + raw JPEG/PNG bytes, then await `image_added` for the new `content_id`.

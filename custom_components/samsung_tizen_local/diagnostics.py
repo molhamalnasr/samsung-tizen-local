@@ -77,6 +77,8 @@ async def async_get_config_entry_diagnostics(
             "running_app_count": len(tv_state.running_apps),
             "installed_app_count": len(tv_state.installed_apps),
             "last_youtube_app_id": tv_state.last_youtube_app_id,
+            "art_mode_on": tv_state.art_mode_on,
+            "current_artwork_id": tv_state.current_artwork_id,
             "last_error": tv_state.last_error,
         },
         "capabilities": asdict(coordinator.capabilities),
