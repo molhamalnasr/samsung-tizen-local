@@ -17,6 +17,8 @@
   - `POST /local-pair/start`: Starts a 60-second pairing window with a random 6-digit code (`{"ok": true, "code": "482917", "expires_in_s": 60}`).
   - `POST /local-pair/cancel`: Cancels the active pairing window (`{"ok": true}`).
   - `POST /local-pair/unpair`: Clears stored pairing (`paired: false`, resets `allowed_ips` to `["127.0.0.1"]`, rotates `token`, persists to `apps_rw`, and closes active WS clients) (`{"ok": true, "paired": false}`).
+  - `GET /local-display`: Returns the active on-TV alert or live camera viewer state (`active`, `mode`, `seq`, `title`, `message`, `severity`, `image_url`, `cameras`, `caption`, `duration_s`, `remaining_s`).
+  - `POST /local-display/dismiss`: Clears the active display state and broadcasts `display_closed` (`reason: "dismissed"`) over `/ws`.
 - **LAN Pairing Handshake (`POST /pair`):**
   - Active **only** during the 60-second window (max 5 failed guesses before auto-cancel). Accepts `{"code": "482917"}`, binds `config.allowed_ips` to `[<client_ip>, "127.0.0.1"]`, rotates `config.token` to a fresh 64-hex-char secret, persists to `/opt/usr/home/owner/apps_rw/<pkg>/data/config.json` (`source: "tv_ui"`, `paired: true`), and returns `200 {"ok": true, "token": "<64-hex>", "allowed_ip": "<client_ip>", "port": 8765}`.
 
@@ -81,6 +83,7 @@ Upon successful upgrade, the TV immediately sends a `state_snapshot` message.
 - `app_changed`: Emitted whenever `foreground_app` or `running_apps` changes (`foreground_app`, `previous_app`, `running_apps`, `ts`).
 - `power_changed`: Emitted whenever `power` changes (`power`, `previous_power`, `ts`).
 - `playback_changed`: Emitted whenever `/proc/interrupts` video decoder IRQ monitoring detects a debounced transition (`playback: {"state": "playing" | "paused" | "none", "line": "...", "rate": 50}`, `ts`).
+- `display_closed`: Emitted whenever an active full-screen TV alert or live camera display expires, is dismissed via the TV remote, or is cleared (`reason: "expired" | "dismissed" | "cleared"`, `id`, `seq`, `ts`).
 - `pong`: Heartbeat response (`{"v": 1, "type": "pong", "ts": ...}`).
 - `rpc_result`: Response correlated by `id` (`{"v": 1, "type": "rpc_result", "id": "...", "ok": true, "result": {...}}` or `"ok": false, "error": "..."}`).
 
@@ -95,6 +98,10 @@ Supported `cmd` values:
 - `kill_app` (`params: {"app_id": "..."}`) → kills matching running contexts via `tizen.application.kill(contextId)`.
 - `probe_capabilities` → returns runtime API/Tizen/Node capabilities.
 - `probe_interrupts` → returns detected `/proc/interrupts` playback IRQ line, current playback state, and active non-zero IRQ entries for hardware calibration.
+- `set_store_apps` (`params: {"apps": [{"appId": "...", "name": "..."}]}`) → maps Samsung Store numeric IDs from `:8002 ed.installedApp.get` for accurate foreground app tracking.
+- `show_display` (`params: {"mode": "message" | "camera", "title": "...", "message": "...", "severity": "info" | "success" | "warning" | "alert", "image_url": "...", "cameras": [...], "caption": "...", "duration": 12, "ui_app_id": "...", "launch_ui": true}`) → stores the active display payload, schedules auto-expiry, and launches `tv-agent/index.html`.
+- `update_display` (`params: {"id": "...", "title": "...", "message": "...", "severity": "...", "image_url": "...", "caption": "...", "duration": ...}`) → updates an active display in place without relaunching the UI.
+- `clear_display` (`params: {"reason": "cleared"}`) → dismisses any active alert or camera view and emits `display_closed`.
 - `ping` → emits `pong` (or `rpc_result` when `id` is supplied).
 
 ---

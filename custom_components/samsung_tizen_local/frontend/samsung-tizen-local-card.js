@@ -6,13 +6,27 @@
 
 const CARD_TYPE = "samsung-tizen-local-card";
 const DOMAIN = "samsung_tizen_local";
-const DEFAULT_SECTIONS = ["tv", "soundbar", "apps", "remote", "settings"];
+const DEFAULT_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings"];
 const SECTION_LABELS = {
   tv: "TV Controls & Volume",
   soundbar: "Linked Q-Series Soundbar",
   apps: "Apps & HDMI Inputs",
-  remote: "Remote, Touchpad & Keyboard / URL",
+  remote: "Remote & Touchpad",
+  input: "Input & Actions (URL, Keyboard, Alert, Camera)",
   settings: "TV Picture, Sound & Audio Output",
+};
+const DEFAULT_INPUT_TABS = ["url", "text", "alert", "camera"];
+const INPUT_TAB_LABELS = {
+  url: "Open URL / YouTube",
+  text: "TV Keyboard",
+  alert: "TV Alert",
+  camera: "Live Camera",
+};
+const INPUT_TAB_SHORT = {
+  url: "Open URL",
+  text: "Keyboard",
+  alert: "TV Alert",
+  camera: "Camera",
 };
 
 const TILE_PALETTE = [
@@ -88,6 +102,15 @@ function normalizeSections(raw) {
   const allowed = new Set(DEFAULT_SECTIONS);
   const out = raw.filter((s) => allowed.has(s));
   return out.length ? out : [...DEFAULT_SECTIONS];
+}
+
+function normalizeInputTabs(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [...DEFAULT_INPUT_TABS];
+  }
+  const allowed = new Set(DEFAULT_INPUT_TABS);
+  const out = raw.filter((t) => allowed.has(t));
+  return out.length ? out : [...DEFAULT_INPUT_TABS];
 }
 
 const CARD_STYLES = `
@@ -390,8 +413,10 @@ svg {
 }
 .seg-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--secondary-background-color, rgba(128, 128, 128, 0.15));
   border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.1));
 }
@@ -548,6 +573,8 @@ export class SamsungTizenLocalCard extends HTMLElement {
     this._remoteMode = "dpad";
     this._inputMode = "url";
     this._urlApp = "auto";
+    this._alertSeverity = "info";
+    this._selectedCamera = "";
     this._inputText = "";
     this._toast = "";
     this._toastError = false;
@@ -593,11 +620,35 @@ export class SamsungTizenLocalCard extends HTMLElement {
             },
           },
         },
+        {
+          name: "input_tabs",
+          selector: {
+            select: {
+              multiple: true,
+              reorder: true,
+              mode: "list",
+              options: DEFAULT_INPUT_TABS.map((value) => ({
+                value,
+                label: INPUT_TAB_LABELS[value],
+              })),
+            },
+          },
+        },
       ],
       computeLabel: (field) => {
         if (field.name === "entity") return "Samsung TV (media player)";
         if (field.name === "title") return "Custom Title (optional)";
         if (field.name === "sections") return "Visible Sections & Order";
+        if (field.name === "input_tabs") return "Input Section Tabs & Order";
+        return undefined;
+      },
+      computeHelper: (field) => {
+        if (field.name === "sections") {
+          return "Toggle or drag to reorder card sections.";
+        }
+        if (field.name === "input_tabs") {
+          return 'Controls which tabs appear in the "Input & Actions" section. Has no effect if "Input & Actions" is not enabled above.';
+        }
         return undefined;
       },
     };
@@ -614,6 +665,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
     return {
       entity: tv ? tv.entity_id : "",
       sections: [...DEFAULT_SECTIONS],
+      input_tabs: [...DEFAULT_INPUT_TABS],
     };
   }
 
@@ -621,11 +673,16 @@ export class SamsungTizenLocalCard extends HTMLElement {
     if (!config || !config.entity) {
       throw new Error("Please select a Samsung Tizen Local TV media_player entity.");
     }
+    const inputTabs = normalizeInputTabs(config.input_tabs);
     this._config = {
       entity: config.entity,
       title: config.title || "",
       sections: normalizeSections(config.sections),
+      input_tabs: inputTabs,
     };
+    if (!inputTabs.includes(this._inputMode)) {
+      this._inputMode = inputTabs[0];
+    }
     this._lastFetchKey = "";
     if (this._hass) {
       this._maybeFetchCardData();
@@ -758,6 +815,17 @@ export class SamsungTizenLocalCard extends HTMLElement {
       this._downloadingLogos = false;
       this._render();
     }
+  }
+
+  _getCameraEntities() {
+    if (!this._hass?.states) return [];
+    return Object.entries(this._hass.states)
+      .filter(([eid]) => eid.startsWith("camera."))
+      .map(([eid, st]) => ({
+        entity_id: eid,
+        name: st?.attributes?.friendly_name || eid,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   _flushPointer() {
@@ -975,12 +1043,11 @@ export class SamsungTizenLocalCard extends HTMLElement {
   _renderRemoteSection(state) {
     const isOn = state.state !== "off" && state.state !== "unavailable";
     const isDpad = this._remoteMode === "dpad";
-    const isUrl = this._inputMode === "url";
 
     return `
       <div class="section">
         <div class="section-header">
-          <div class="section-title"><span>Remote &amp; Input</span></div>
+          <div class="section-title"><span>Remote</span></div>
           <div class="seg-tabs">
             <button class="seg-tab ${isDpad ? "active" : ""}" data-remote-mode="dpad">D-Pad</button>
             <button class="seg-tab ${!isDpad ? "active" : ""}" data-remote-mode="touchpad">Touchpad</button>
@@ -990,7 +1057,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
         ${
           isDpad
             ? `
-              <div class="remote-body">
+              <div class="remote-body" style="margin-bottom:0">
                 <div class="side-col">
                   <button class="btn" data-key="KEY_RETURN" title="Back" ${isOn ? "" : "disabled"}>${ICONS.back}</button>
                   <button class="btn" data-key="KEY_HOME" title="Home" ${isOn ? "" : "disabled"}>${ICONS.home}</button>
@@ -1018,7 +1085,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
             `
             : `
               <div class="touchpad" id="touchpad">Drag to move cursor · Tap to click</div>
-              <div class="pointer-actions">
+              <div class="pointer-actions" style="margin-bottom:0">
                 <button class="btn compact" data-pointer-click="left" ${isOn ? "" : "disabled"}>Left Click</button>
                 <button class="btn compact" data-pointer-click="right" ${isOn ? "" : "disabled"}>Right Click</button>
                 <button class="btn compact" data-pointer-scroll="up" ${isOn ? "" : "disabled"}>Scroll ↑</button>
@@ -1026,35 +1093,158 @@ export class SamsungTizenLocalCard extends HTMLElement {
               </div>
             `
         }
+      </div>
+    `;
+  }
 
-        <div class="section-header" style="margin-bottom:6px">
-          <div class="seg-tabs">
-            <button class="seg-tab ${isUrl ? "active" : ""}" data-input-mode="url">Open URL / YouTube</button>
-            <button class="seg-tab ${!isUrl ? "active" : ""}" data-input-mode="text">TV Keyboard</button>
+  _renderInputSection(state) {
+    const isOn = state.state !== "off" && state.state !== "unavailable";
+    const tabs = this._config.input_tabs || DEFAULT_INPUT_TABS;
+    if (!tabs.includes(this._inputMode)) {
+      this._inputMode = tabs[0];
+    }
+    const showDismiss =
+      (this._inputMode === "alert" || this._inputMode === "camera") &&
+      Boolean(state.attributes.daemon_connected);
+
+    return `
+      <div class="section">
+        <div class="section-header">
+          <div class="section-title">
+            <span>${tabs.length === 1 ? esc(INPUT_TAB_LABELS[tabs[0]]) : "Input"}</span>
           </div>
-        </div>
-
-        <form class="input-bar" id="input-form">
-          <input
-            type="${isUrl ? "url" : "text"}"
-            id="action-input"
-            value="${esc(this._inputText)}"
-            placeholder="${isUrl ? "Paste YouTube link or https://..." : "Type into open TV keyboard..."}"
-            ${isOn ? "" : "disabled"}
-          >
           ${
-            isUrl
-              ? `<select id="url-app-select" title="App preference" ${isOn ? "" : "disabled"}>
-                  <option value="auto" ${this._urlApp === "auto" ? "selected" : ""}>Auto</option>
-                  <option value="tizentube" ${this._urlApp === "tizentube" ? "selected" : ""}>TizenTube</option>
-                  <option value="youtube" ${this._urlApp === "youtube" ? "selected" : ""}>YouTube</option>
-                  <option value="browser" ${this._urlApp === "browser" ? "selected" : ""}>Browser</option>
-                </select>`
+            showDismiss
+              ? `<button class="btn compact" type="button" data-action="dismiss-display" ${isOn ? "" : "disabled"}>Dismiss</button>`
               : ""
           }
+        </div>
+
+        ${
+          tabs.length > 1
+            ? `<div style="margin-bottom:8px">
+                <div class="seg-tabs">
+                  ${tabs
+                    .map(
+                      (tab) =>
+                        `<button class="seg-tab ${this._inputMode === tab ? "active" : ""}" data-input-mode="${esc(tab)}">${esc(INPUT_TAB_SHORT[tab])}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        ${this._renderActionInputForm(state, isOn)}
+      </div>
+    `;
+  }
+
+  _renderActionInputForm(state, isOn) {
+    const mode = this._inputMode;
+    const daemonConnected = Boolean(state.attributes.daemon_connected);
+
+    if (mode === "url") {
+      return `
+        <form class="input-bar" id="input-form">
+          <input
+            type="url"
+            id="action-input"
+            value="${esc(this._inputText)}"
+            placeholder="Paste YouTube link or https://..."
+            ${isOn ? "" : "disabled"}
+          >
+          <select id="url-app-select" title="App preference" ${isOn ? "" : "disabled"}>
+            <option value="auto" ${this._urlApp === "auto" ? "selected" : ""}>Auto</option>
+            <option value="tizentube" ${this._urlApp === "tizentube" ? "selected" : ""}>TizenTube</option>
+            <option value="youtube" ${this._urlApp === "youtube" ? "selected" : ""}>YouTube</option>
+            <option value="browser" ${this._urlApp === "browser" ? "selected" : ""}>Browser</option>
+          </select>
           <button class="btn" type="submit" title="Send" ${isOn ? "" : "disabled"}>${ICONS.send}</button>
         </form>
-      </div>
+      `;
+    }
+
+    if (mode === "text") {
+      return `
+        <form class="input-bar" id="input-form">
+          <input
+            type="text"
+            id="action-input"
+            value="${esc(this._inputText)}"
+            placeholder="Type into open TV keyboard..."
+            ${isOn ? "" : "disabled"}
+          >
+          <button class="btn" type="submit" title="Send" ${isOn ? "" : "disabled"}>${ICONS.send}</button>
+        </form>
+      `;
+    }
+
+    if (mode === "alert") {
+      const enabled = isOn && daemonConnected;
+      return `
+        <form class="input-bar" id="input-form">
+          <input
+            type="text"
+            id="action-input"
+            value="${esc(this._inputText)}"
+            placeholder="${daemonConnected ? "Send full-screen alert message to TV..." : "Requires paired On-TV Agent"}"
+            ${enabled ? "" : "disabled"}
+          >
+          <select id="alert-sev-select" title="Alert severity" ${enabled ? "" : "disabled"}>
+            <option value="info" ${this._alertSeverity === "info" ? "selected" : ""}>Info</option>
+            <option value="success" ${this._alertSeverity === "success" ? "selected" : ""}>Success</option>
+            <option value="warning" ${this._alertSeverity === "warning" ? "selected" : ""}>Warning</option>
+            <option value="alert" ${this._alertSeverity === "alert" ? "selected" : ""}>Alert</option>
+          </select>
+          <button class="btn" type="submit" title="Show on TV" ${enabled ? "" : "disabled"}>${ICONS.send}</button>
+        </form>
+      `;
+    }
+
+    // mode === "camera"
+    const enabled = isOn && daemonConnected;
+    const cameras = this._getCameraEntities();
+    if (!this._selectedCamera) {
+      this._selectedCamera = cameras.length > 0 ? cameras[0].entity_id : "__none__";
+    } else if (
+      this._selectedCamera !== "__url__" &&
+      this._selectedCamera !== "__none__" &&
+      !cameras.some((c) => c.entity_id === this._selectedCamera)
+    ) {
+      this._selectedCamera = cameras.length > 0 ? cameras[0].entity_id : "__none__";
+    }
+    const isCustomUrl = this._selectedCamera === "__url__";
+    const canSubmit = enabled && (isCustomUrl || this._selectedCamera !== "__none__");
+    return `
+      <form class="input-bar" id="input-form" style="flex-wrap:wrap">
+        <select id="camera-entity-select" title="Camera entity" style="flex:1;min-width:160px" ${enabled ? "" : "disabled"}>
+          ${
+            cameras.length
+              ? cameras
+                  .map(
+                    (c) =>
+                      `<option value="${esc(c.entity_id)}" ${c.entity_id === this._selectedCamera ? "selected" : ""}>${esc(c.name)}</option>`
+                  )
+                  .join("")
+              : `<option value="__none__" ${this._selectedCamera === "__none__" ? "selected" : ""}>No Home Assistant cameras found</option>`
+          }
+          <option value="__url__" ${isCustomUrl ? "selected" : ""}>Custom MJPEG / snapshot URL…</option>
+        </select>
+        ${
+          isCustomUrl
+            ? `<input
+                type="url"
+                id="action-input"
+                value="${esc(this._inputText)}"
+                placeholder="http://.../stream.mjpg or snapshot URL"
+                style="flex:1 1 100%"
+                ${enabled ? "" : "disabled"}
+              >`
+            : ""
+        }
+        <button class="btn" type="submit" title="Show camera on TV" ${canSubmit ? "" : "disabled"}>${ICONS.send}</button>
+      </form>
     `;
   }
 
@@ -1137,6 +1327,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
         if (sec === "soundbar") return this._renderSoundbarSection();
         if (sec === "apps") return this._renderAppsSection(state);
         if (sec === "remote") return this._renderRemoteSection(state);
+        if (sec === "input") return this._renderInputSection(state);
         if (sec === "settings") return this._renderSettingsSection(state);
         return "";
       })
@@ -1196,7 +1387,10 @@ export class SamsungTizenLocalCard extends HTMLElement {
           });
         } else if (act === "download-logos") {
           this._downloadLogos();
-        }
+        } else if (act === "dismiss-display") {
+          this._callService(DOMAIN, "dismiss_display", { entity_id: this._config.entity });
+          this._showToast("Dismissed TV display.");
+
       });
     });
 
@@ -1381,7 +1575,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       });
     });
 
-    // Keyboard / Open URL form
+    // Keyboard / Open URL / Alert / Camera form
     const inputEl = root.getElementById("action-input");
     if (inputEl) {
       inputEl.addEventListener("input", () => {
@@ -1394,13 +1588,26 @@ export class SamsungTizenLocalCard extends HTMLElement {
         this._urlApp = appSel.value;
       });
     }
+    const sevSel = root.getElementById("alert-sev-select");
+    if (sevSel) {
+      sevSel.addEventListener("change", () => {
+        this._alertSeverity = sevSel.value;
+      });
+    }
+    const camSel = root.getElementById("camera-entity-select");
+    if (camSel) {
+      camSel.addEventListener("change", () => {
+        this._selectedCamera = camSel.value;
+        this._render();
+      });
+    }
     const form = root.getElementById("input-form");
     if (form) {
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const val = (this._inputText || "").trim();
-        if (!val) return;
         if (this._inputMode === "url") {
+          if (!val) return;
           await this._callService(DOMAIN, "open_url", {
             entity_id: this._config.entity,
             url: val,
@@ -1408,7 +1615,8 @@ export class SamsungTizenLocalCard extends HTMLElement {
           });
           this._inputText = "";
           this._showToast("Opened URL on TV.");
-        } else {
+        } else if (this._inputMode === "text") {
+          if (!val) return;
           await this._callService(DOMAIN, "send_text", {
             entity_id: this._config.entity,
             text: val,
@@ -1416,6 +1624,34 @@ export class SamsungTizenLocalCard extends HTMLElement {
           });
           this._inputText = "";
           this._showToast("Sent text to TV keyboard.");
+        } else if (this._inputMode === "alert") {
+          if (!val) return;
+          await this._callService(DOMAIN, "show_message", {
+            entity_id: this._config.entity,
+            message: val,
+            severity: this._alertSeverity,
+          });
+          this._inputText = "";
+          this._showToast("Alert sent to TV.");
+        } else if (this._inputMode === "camera") {
+          if (!this._selectedCamera || this._selectedCamera === "__none__") {
+            return;
+          }
+          if (this._selectedCamera === "__url__") {
+            if (!val) return;
+            await this._callService(DOMAIN, "play_camera", {
+              entity_id: this._config.entity,
+              stream_url: [val],
+              snapshot_url: [val],
+            });
+            this._inputText = "";
+          } else {
+            await this._callService(DOMAIN, "play_camera", {
+              entity_id: this._config.entity,
+              camera_entity_id: [this._selectedCamera],
+            });
+          }
+          this._showToast("Opened camera on TV.");
         }
       });
     }
@@ -1445,7 +1681,7 @@ if (!window.customCards.some((card) => card.type === CARD_TYPE)) {
     type: CARD_TYPE,
     name: "Samsung Tizen Local",
     description:
-      "All-in-one local remote, touchpad, keyboard, URL/YouTube launcher, app logo grid, TV settings, and linked Q-Series soundbar controls.",
+      "All-in-one local remote, touchpad, keyboard, URL/YouTube launcher, TV alerts & live cameras, app logo grid, TV settings, and linked Q-Series soundbar controls.",
     preview: true,
   });
 }

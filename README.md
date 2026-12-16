@@ -207,7 +207,17 @@ If you want local Soundbar and Q-Symphony control:
 No manual Lovelace resource configuration is required — the card is registered automatically when the integration loads.
 
 1. Open any Home Assistant dashboard → **Edit Dashboard** → **Add Card** → search for **Samsung Tizen Local**.
-2. Pick your TV `media_player` entity and optionally reorder or toggle any of the 5 sections (`tv`, `soundbar`, `apps`, `remote`, `settings`).
+2. Pick your TV `media_player` entity and optionally toggle or drag-reorder any of the 6 sections (`tv`, `soundbar`, `apps`, `remote`, `input`, `settings`):
+   - **Remote (`remote`)** stays clean with just the press-and-hold **D-Pad** and **Touchpad**.
+   - **Input & Actions (`input`)** is an independent section whose 4 tabs can be individually selected and reordered via **`input_tabs`** in the visual editor *(has no effect if `input` is unchecked; if only 1 tab is selected, the tab switcher hides automatically)*:
+     - **`url` (Open URL / YouTube):** Accepts any `http(s)://` webpage URL or YouTube video/Shorts/playlist link (`Auto`, `TizenTube`, `YouTube`, or `Browser`).
+     - **`text` (TV Keyboard):** Sends UTF-8 text into any open Tizen system keyboard (`send_text`).
+     - **`alert` (TV Alert):** Sends a full-screen notification card (`Info`, `Success`, `Warning`, `Alert`) with a 1-click **Dismiss** button *(requires paired On-TV Agent)*.
+     - **`camera` (Live Camera):** Shows a dropdown of all Home Assistant `camera.*` entities (streamed securely via our short-lived local proxy) plus **`Custom MJPEG / snapshot URL…`** *(requires paired On-TV Agent)*. Accepted custom URL formats:
+       - Direct **HTTP MJPEG streams** (e.g. `http://<host>:1984/api/stream.mjpeg?src=front_door` from `go2rtc`, Frigate, or an IP camera)
+       - Direct **HTTP JPEG/PNG snapshot URLs** (auto-refreshed automatically)
+       - Home Assistant **`/local/...`** paths and **`media-source://...`** image URIs
+       - *Notes:* Raw `rtsp://` links are not playable directly by the TV WebView — add the camera to Home Assistant (Generic Camera / go2rtc / Frigate) and pick its `camera.*` entity from the dropdown instead. Prefer plain LAN `http://` URLs since older Tizen WebViews (e.g. 2019 Chromium M63) reject self-signed HTTPS certificates.
 3. Click **Download Logos** inside the card (or press the **Download app logos** button entity) to fetch crisp public PNG icons for your installed apps into `/config/samsung_tizen_local/apps/` *(served at `/samsung_tizen_local_logos/`, keeping `/config/www/` clean)*. Drop your own `.png` / `.webp` / `.svg` files named after the app slug (e.g. `netflix.png`) or `app_id` into that folder to override any logo — existing user files are never overwritten.
 
 ```yaml
@@ -218,7 +228,13 @@ sections:
   - soundbar
   - apps
   - remote
+  - input
   - settings
+input_tabs:
+  - url
+  - text
+  - alert
+  - camera
 ```
 
 ### Quick Automation Examples
@@ -244,18 +260,26 @@ data:
 ```
 
 ```yaml
-# Show a doorbell alert with a live camera snapshot, then auto-return to what you were watching
-action: samsung_tizen_local.show_message
-target:
-  entity_id: media_player.living_room_tv
-data:
-  title: "Front Doorbell"
-  message: "Someone is at the front door."
-  severity: alert
-  camera_entity_id: camera.front_door
-  duration: 15
-  message_id: doorbell
-  restore_source: true
+# Show a doorbell alert with a live camera snapshot, live-update the text in place, then auto-return
+- action: samsung_tizen_local.show_message
+  target:
+    entity_id: media_player.living_room_tv
+  data:
+    title: "Front Doorbell"
+    message: "Motion detected — analyzing..."
+    severity: warning
+    camera_entity_id: camera.front_door
+    duration: 20
+    message_id: doorbell
+    restore_source: true
+- delay: "00:00:03"
+- action: samsung_tizen_local.update_message
+  target:
+    entity_id: media_player.living_room_tv
+  data:
+    message_id: doorbell
+    severity: alert
+    message: "Courier delivered a package at the front gate!"
 ```
 
 ```yaml
