@@ -107,6 +107,11 @@
         "name": "Notifications"
       }
     },
+    "switch": {
+      "art_mode": {
+        "name": "Art mode"
+      }
+    },
     "update": {
       "on_tv_agent": {
         "name": "On-TV agent"

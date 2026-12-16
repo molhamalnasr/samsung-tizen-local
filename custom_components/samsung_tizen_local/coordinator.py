@@ -11,14 +11,22 @@ import time
 from collections import deque
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .adapters.art_mode import (
+    MAX_ART_UPLOAD_BYTES,
+    ArtModeError,
+    SamsungFrameArtClient,
+    detect_image_type,
+)
 from .adapters.ip_control import (
     IPControlAuthError,
     IPControlError,
@@ -170,6 +178,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         rest_client: SamsungRestInfoClient | None = None,
         ip_control: SamsungIPControlClient | None = None,
         ws_remote: SamsungWSRemoteClient | None = None,
+        art_mode: SamsungFrameArtClient | None = None,
         upnp_volume: UpnpVolumeClient | None = None,
         upnp_avtransport: UpnpAVTransportClient | None = None,
         agent_client: TizenAgentClient | None = None,
@@ -237,6 +246,14 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             token=ws_token,
             name="HomeAssistantLocal",
             session=session,
+        )
+        self.art_mode = art_mode or SamsungFrameArtClient(
+            host,
+            port=ws_port or profile.ws_port,
+            token=ws_token,
+            name="HomeAssistantLocal",
+            session=session,
+            on_token=self.ws_remote.set_token,
         )
         self.upnp_volume = upnp_volume or UpnpVolumeClient(
             host, port=upnp_port or profile.upnp_port, session=session
@@ -432,6 +449,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.playback_state = None
             self.tv_state.playback_rate = None
             self.tv_state.ip_control_connected = False
+            if self.capabilities.frame_tv_support:
+                self.tv_state.art_mode_on = False
             if self.agent_client is not None:
                 self.agent_client.set_tv_awake(False)
             await self._poll_soundbar()
@@ -445,6 +464,11 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if device.get("wifiMac") and not self.mac:
             self.mac = str(device["wifiMac"])
             self.tv_state.mac = self.mac
+        raw_frame = device.get("FrameTVSupport")
+        if isinstance(raw_frame, bool):
+            self.capabilities.frame_tv_support = raw_frame
+        elif isinstance(raw_frame, str) and raw_frame.strip():
+            self.capabilities.frame_tv_support = raw_frame.strip().lower() == "true"
 
         raw_power = str(device.get("PowerState") or "on").lower()
         self.tv_state.power = PowerState.STANDBY if raw_power == "standby" else PowerState.ON
@@ -456,6 +480,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.running_apps = []
             self.tv_state.playback_state = None
             self.tv_state.playback_rate = None
+            await self._poll_art_mode()
             await self._poll_soundbar()
             return self.tv_state
 
@@ -466,6 +491,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 await self.rest_client.async_kickstart_app(self.agent_app_id)
 
         await self._poll_ip_control_and_upnp()
+        await self._poll_art_mode()
         await self._poll_soundbar()
         return self.tv_state
 
@@ -479,6 +505,170 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             and self.soundbar_state.connected
             and self.soundbar_state.power == PowerState.ON
         )
+
+    async def _poll_art_mode(self) -> None:
+        """Query Samsung The Frame Art Mode status when FrameTVSupport is enabled."""
+        if not self.capabilities.frame_tv_support:
+            return
+        if self.ws_remote.token and self.art_mode.token != self.ws_remote.token:
+            self.art_mode.set_token(self.ws_remote.token)
+        try:
+            art_on, current_id = await self.art_mode.async_get_status_and_current(timeout=5.0)
+            self.tv_state.art_mode_on = art_on
+            if current_id:
+                self.tv_state.current_artwork_id = current_id
+        except ArtModeError as exc:
+            _LOGGER.debug("Frame Art Mode poll skipped: %s", exc)
+
+    def _require_frame_tv(self) -> None:
+        if not self.capabilities.frame_tv_support:
+            raise HomeAssistantError(
+                f"{self.tv_name} ({self.host}) does not report Samsung The Frame Art Mode support "
+                "(FrameTVSupport is not enabled on :8001/api/v2/)."
+            )
+        if self.ws_remote.token and self.art_mode.token != self.ws_remote.token:
+            self.art_mode.set_token(self.ws_remote.token)
+
+    async def async_set_art_mode(self, on: bool) -> None:
+        """Turn Samsung The Frame Art Mode on or off."""
+        self._require_frame_tv()
+        try:
+            await self.art_mode.async_set_art_mode(on)
+        except ArtModeError as exc:
+            raise HomeAssistantError(
+                f"Could not toggle Art Mode on {self.tv_name}: {exc}"
+            ) from None
+        self.tv_state.art_mode_on = on
+        self.async_set_updated_data(self.tv_state)
+
+    async def async_list_art(self, *, category: str | None = None) -> dict[str, Any]:
+        """List stored artworks on The Frame plus current Art Mode status."""
+        self._require_frame_tv()
+        try:
+            artworks = await self.art_mode.async_list_art(category=category)
+            with contextlib.suppress(ArtModeError):
+                art_on, current_id = await self.art_mode.async_get_status_and_current(timeout=5.0)
+                self.tv_state.art_mode_on = art_on
+                if current_id:
+                    self.tv_state.current_artwork_id = current_id
+        except ArtModeError as exc:
+            raise HomeAssistantError(f"Could not list artworks on {self.tv_name}: {exc}") from None
+        self.async_set_updated_data(self.tv_state)
+        return {
+            "art_mode": self.tv_state.art_mode_on,
+            "current_artwork_id": self.tv_state.current_artwork_id,
+            "artworks": artworks,
+        }
+
+    async def async_select_art(
+        self,
+        content_id: str,
+        *,
+        show: bool = True,
+        matte_id: str | None = None,
+    ) -> None:
+        """Select a stored artwork on The Frame (optionally changing its matte border)."""
+        self._require_frame_tv()
+        try:
+            await self.art_mode.async_select_art(content_id, show=show, matte_id=matte_id)
+        except ArtModeError as exc:
+            raise HomeAssistantError(
+                f"Could not select artwork '{content_id}' on {self.tv_name}: {exc}"
+            ) from None
+        self.tv_state.current_artwork_id = content_id
+        if show:
+            self.tv_state.art_mode_on = True
+        self.async_set_updated_data(self.tv_state)
+
+    async def _async_load_artwork_bytes(
+        self,
+        *,
+        image_url: str | None = None,
+        file_path: str | None = None,
+    ) -> tuple[bytes, str]:
+        if file_path:
+            path_str = file_path.strip()
+            is_allowed = getattr(self.hass.config, "is_allowed_path", None)
+            if callable(is_allowed) and not is_allowed(path_str):
+                raise HomeAssistantError(
+                    f"Path '{path_str}' is not in Home Assistant's allowlist_external_dirs."
+                )
+            path = Path(path_str)
+
+            def _read_file() -> bytes:
+                if not path.is_file():
+                    raise FileNotFoundError(path_str)
+                if path.stat().st_size > MAX_ART_UPLOAD_BYTES:
+                    raise ValueError("too_large")
+                return path.read_bytes()
+
+            try:
+                data = await self.hass.async_add_executor_job(_read_file)
+            except FileNotFoundError:
+                raise HomeAssistantError(f"Artwork file not found: {path_str}") from None
+            except ValueError:
+                raise HomeAssistantError("Artwork file exceeds the 25 MB upload limit.") from None
+            except OSError as exc:
+                raise HomeAssistantError(f"Could not read artwork file: {exc}") from None
+        elif image_url:
+            resolved = await async_resolve_tv_media_url(self.hass, image_url)
+            if not resolved:
+                raise HomeAssistantError("Provide a valid image_url or file_path.")
+            session = self._session or async_get_clientsession(self.hass)
+            try:
+                async with session.get(resolved, timeout=aiohttp.ClientTimeout(total=30.0)) as resp:
+                    if resp.status != 200:
+                        raise HomeAssistantError(f"Artwork image URL returned HTTP {resp.status}.")
+                    body = bytearray()
+                    async for chunk in resp.content.iter_chunked(256 * 1024):
+                        body.extend(chunk)
+                        if len(body) > MAX_ART_UPLOAD_BYTES:
+                            raise HomeAssistantError(
+                                "Artwork image exceeds the 25 MB upload limit."
+                            )
+                    data = bytes(body)
+            except HomeAssistantError:
+                raise
+            except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+                raise HomeAssistantError(f"Could not download artwork image: {exc}") from None
+        else:
+            raise HomeAssistantError("Provide either image_url or file_path to upload artwork.")
+
+        kind = detect_image_type(data)
+        if kind is None:
+            raise HomeAssistantError("Only JPEG and PNG artwork images are supported.")
+        return data, kind
+
+    async def async_upload_art(
+        self,
+        *,
+        image_url: str | None = None,
+        file_path: str | None = None,
+        matte_id: str = "none",
+        portrait_matte_id: str = "none",
+        show: bool = True,
+    ) -> dict[str, Any]:
+        """Upload a JPEG or PNG image to My Photos on The Frame and optionally display it."""
+        self._require_frame_tv()
+        image_bytes, file_type = await self._async_load_artwork_bytes(
+            image_url=image_url, file_path=file_path
+        )
+        try:
+            content_id = await self.art_mode.async_upload_art(
+                image_bytes,
+                file_type=file_type,
+                matte_id=matte_id,
+                portrait_matte_id=portrait_matte_id,
+                show=show,
+            )
+        except ArtModeError as exc:
+            raise HomeAssistantError(f"Could not upload artwork to {self.tv_name}: {exc}") from None
+        if content_id:
+            self.tv_state.current_artwork_id = content_id
+        if show:
+            self.tv_state.art_mode_on = True
+        self.async_set_updated_data(self.tv_state)
+        return {"content_id": content_id}
 
     async def _poll_soundbar(self) -> None:
         if self.soundbar_client is not None and self.soundbar_state is not None:

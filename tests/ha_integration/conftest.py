@@ -52,8 +52,8 @@ def _install_homeassistant_stubs() -> None:
             self.services = types.SimpleNamespace(
                 _registered={},
                 has_service=lambda d, s: (d, s) in self.services._registered,
-                async_register=lambda d, s, h, schema=None: self.services._registered.__setitem__(
-                    (d, s), h
+                async_register=lambda d, s, h, schema=None, supports_response=None: (
+                    self.services._registered.__setitem__((d, s), h)
                 ),
             )
 
@@ -72,8 +72,14 @@ def _install_homeassistant_stubs() -> None:
         def __init__(self, data: dict[str, Any]) -> None:
             self.data = data
 
+    class SupportsResponse(StrEnum):
+        NONE = "none"
+        OPTIONAL = "optional"
+        ONLY = "only"
+
     core_mod.HomeAssistant = HomeAssistant
     core_mod.ServiceCall = ServiceCall
+    core_mod.SupportsResponse = SupportsResponse
     core_mod.callback = lambda func: func
     sys.modules["homeassistant.core"] = core_mod
 
@@ -343,6 +349,15 @@ def _install_homeassistant_stubs() -> None:
 
     sel_mod.SelectEntity = SelectEntity
     sys.modules["homeassistant.components.select"] = sel_mod
+
+    sw_mod = types.ModuleType("homeassistant.components.switch")
+
+    class SwitchEntity:
+        pass
+
+    sw_mod.SwitchEntity = SwitchEntity
+    comp_mod.switch = sw_mod
+    sys.modules["homeassistant.components.switch"] = sw_mod
 
     btn_mod = types.ModuleType("homeassistant.components.button")
 

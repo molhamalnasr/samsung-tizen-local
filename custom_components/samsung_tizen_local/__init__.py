@@ -7,7 +7,7 @@ import logging
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, CONF_NAME
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
@@ -374,4 +374,88 @@ def _register_services(hass: HomeAssistant) -> None:
 
         hass.services.async_register(
             DOMAIN, "dismiss_display", handle_dismiss_display, schema=dismiss_schema
+        )
+
+    if not hass.services.has_service(DOMAIN, "list_art"):
+        list_art_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Optional("category"): cv.string,
+            }
+        )
+
+        async def handle_list_art(call: ServiceCall) -> dict[str, object]:
+            coords = _resolve_target_coordinators(hass, call)
+            results: dict[str, object] = {}
+            for coord in coords:
+                res = await coord.async_list_art(category=call.data.get("category"))
+                if len(coords) == 1:
+                    return res
+                results[coord.host] = res
+            return {"tvs": results}
+
+        hass.services.async_register(
+            DOMAIN,
+            "list_art",
+            handle_list_art,
+            schema=list_art_schema,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    if not hass.services.has_service(DOMAIN, "select_art"):
+        select_art_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Required("content_id"): cv.string,
+                vol.Optional("show", default=True): cv.boolean,
+                vol.Optional("matte_id"): cv.string,
+            }
+        )
+
+        async def handle_select_art(call: ServiceCall) -> None:
+            for coord in _resolve_target_coordinators(hass, call):
+                await coord.async_select_art(
+                    call.data["content_id"],
+                    show=call.data["show"],
+                    matte_id=call.data.get("matte_id"),
+                )
+
+        hass.services.async_register(
+            DOMAIN, "select_art", handle_select_art, schema=select_art_schema
+        )
+
+    if not hass.services.has_service(DOMAIN, "upload_art"):
+        upload_art_schema = vol.Schema(
+            {
+                **target_fields,
+                vol.Optional("image_url"): cv.string,
+                vol.Optional("file_path"): cv.string,
+                vol.Optional("matte_id", default="none"): cv.string,
+                vol.Optional("portrait_matte_id", default="none"): cv.string,
+                vol.Optional("show", default=True): cv.boolean,
+            }
+        )
+
+        async def handle_upload_art(call: ServiceCall) -> dict[str, object]:
+            coords = _resolve_target_coordinators(hass, call)
+            results: dict[str, object] = {}
+            for coord in coords:
+                res = await coord.async_upload_art(
+                    image_url=call.data.get("image_url"),
+                    file_path=call.data.get("file_path"),
+                    matte_id=call.data["matte_id"],
+                    portrait_matte_id=call.data["portrait_matte_id"],
+                    show=call.data["show"],
+                )
+                if len(coords) == 1:
+                    return res
+                results[coord.host] = res
+            return {"tvs": results}
+
+        hass.services.async_register(
+            DOMAIN,
+            "upload_art",
+            handle_upload_art,
+            schema=upload_art_schema,
+            supports_response=SupportsResponse.OPTIONAL,
         )

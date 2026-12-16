@@ -22,6 +22,7 @@ from custom_components.samsung_tizen_local.frontend import (
     async_setup_frontend,
     websocket_card_data,
     websocket_download_logos,
+    websocket_list_art,
 )
 from custom_components.samsung_tizen_local.logos import (
     LOGO_URL_PREFIX,
@@ -215,7 +216,7 @@ async def test_async_setup_frontend_is_idempotent(tmp_path: Path) -> None:
     assert (tmp_path / "samsung_tizen_local" / "apps").is_dir()
     assert len(hass.data["_extra_js_urls"]) == 1
     assert hass.data["_extra_js_urls"][0].startswith(f"{URL_BASE}/{CARD_FILE}?v=")
-    assert len(hass.data["_ws_commands"]) == 2
+    assert len(hass.data["_ws_commands"]) == 3
 
 
 @pytest.mark.asyncio
@@ -295,6 +296,33 @@ async def test_websocket_card_data_and_download_logos(tmp_path: Path) -> None:
         assert dl_payload["download_summary"]["111299001912"] == "kept"
         assert dl_payload["download_summary"]["3201512006785"] == "downloaded"
         assert dl_payload["logo_count"] == 3
+
+        # Frame Art Mode list_art WS command returns error on non-Frame TV, and artworks on Frame
+        await websocket_list_art(
+            hass, conn, {"id": 4, "type": f"{DOMAIN}/list_art", "entity_id": "media_player.tv"}
+        )
+        assert conn.errors[-1][0] == 4
+        assert conn.errors[-1][1] == "art_mode_error"
+
+        coord.capabilities.frame_tv_support = True
+        coord.async_list_art = AsyncMock(  # type: ignore[method-assign]
+            return_value={
+                "art_mode": True,
+                "current_artwork_id": "MY_F0001",
+                "artworks": [{"content_id": "MY_F0001"}],
+            }
+        )
+        await websocket_list_art(
+            hass, conn, {"id": 5, "type": f"{DOMAIN}/list_art", "entity_id": "media_player.tv"}
+        )
+        assert conn.results[-1] == (
+            5,
+            {
+                "art_mode": True,
+                "current_artwork_id": "MY_F0001",
+                "artworks": [{"content_id": "MY_F0001"}],
+            },
+        )
 
 
 @pytest.mark.asyncio

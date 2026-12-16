@@ -13,6 +13,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.websocket_api.connection import ActiveConnection
 from homeassistant.components.websocket_api.decorators import async_response, websocket_command
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -45,6 +46,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
 
     websocket_api.async_register_command(hass, websocket_card_data)
     websocket_api.async_register_command(hass, websocket_download_logos)
+    websocket_api.async_register_command(hass, websocket_list_art)
 
     logo_dir = logo_folder_path(hass)
     await hass.async_add_executor_job(ensure_logo_folder, logo_dir)
@@ -108,6 +110,11 @@ async def _build_card_payload(
     audio_output_entity_id = _find_entity_id(hass, "select", f"{entry_id}_audio_output")
     picture_mode_entity_id = _find_entity_id(hass, "select", f"{entry_id}_picture_mode")
     sound_mode_entity_id = _find_entity_id(hass, "select", f"{entry_id}_sound_mode")
+    art_mode_entity_id = (
+        _find_entity_id(hass, "switch", f"{entry_id}_art_mode")
+        if coord.capabilities.frame_tv_support
+        else None
+    )
 
     return {
         "sources": list(DEFAULT_HDMI_SOURCES),
@@ -150,6 +157,10 @@ async def _build_card_payload(
                 and coord.capabilities.ip_control_picture_mode is not False
             ),
             "q_symphony": tv.speaker_select == "TV + Soundbar",
+            "frame_tv_support": coord.capabilities.frame_tv_support,
+            "art_mode_on": tv.art_mode_on,
+            "current_artwork_id": tv.current_artwork_id,
+            "art_mode_entity_id": art_mode_entity_id,
         },
         "soundbar": (
             {
@@ -204,3 +215,22 @@ async def websocket_download_logos(
     payload = await _build_card_payload(hass, entry_id, coord)
     payload["download_summary"] = summary
     connection.send_result(msg["id"], payload)
+
+
+@websocket_command({vol.Required("type"): f"{DOMAIN}/list_art", vol.Required("entity_id"): str})
+@async_response
+async def websocket_list_art(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """List Samsung The Frame artworks for the Lovelace card gallery section."""
+    resolved = _resolve_coordinator(hass, msg["entity_id"])
+    if resolved is None:
+        connection.send_error(msg["id"], "not_found", "Not a Samsung Tizen Local entity")
+        return
+    _entry_id, coord = resolved
+    try:
+        result = await coord.async_list_art()
+    except HomeAssistantError as exc:
+        connection.send_error(msg["id"], "art_mode_error", str(exc))
+        return
+    connection.send_result(msg["id"], result)

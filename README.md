@@ -26,6 +26,7 @@
 - **Force-Kill Apps (`samsung_tizen_local.kill_app`):** Stop frozen or background apps directly from Home Assistant automations or scripts.
 - **Full-Screen TV Alerts, `notify` Entity & Live Camera Viewer:** Turn the existing On-TV Agent into a 10-foot notification & security monitor (zero extra TV apps needed). Send native `notify.send_message` or rich `show_message` alerts (with severity badges, optional camera snapshots or `media-source://` images, and live in-place `update_message`), or stream 1–4 Home Assistant `camera.*` entities / MJPEG URLs (`play_camera`) via short-lived token-authenticated local proxy endpoints — automatically returning to the previous app or HDMI input when closed.
 - **Bundled Zero-Config Dashboard Card (`custom:samsung-tizen-local-card`) & App Logos:** Automatically registered in Home Assistant's **Add Card** picker with a visual editor — combines TV power/volume/playback, **linked Q-Series Soundbar** controls, a visual **App Logo Grid** with 1-click **Download Logos** (and active-app force-kill), press-and-hold **D-Pad + Touchpad + TV Keyboard / Open URL** bar, and **TV Picture/Sound/Audio Output** selects in one reorderable card.
+- **Samsung The Frame Art Mode (`switch` + Gallery Actions):** Auto-detected from `:8001/api/v2/` (`FrameTVSupport == "true"`). Exposes an **Art mode** switch (`switch.<tv>_art_mode`, active even during Art Mode standby) plus `list_art`, `select_art` (with matte border support), and `upload_art` (direct JPEG/PNG upload from URL, `media-source://`, or local path) over `:8002` `com.samsung.art-app` with zero extra dependencies.
 - **Zero-Hassle Setup & Diagnostics:** Automatic **SSDP TV discovery** (with automatic IP updates), **Reauthentication** flow, **Two-Way Unpair**, **On-TV Agent `update` entity**, and **Download Diagnostics** with full secret/MAC redaction and a rolling contact log.
 - **Fast Standby Wake Recovery:** Wake-on-LAN triggers sub-second WS reconnect and IP Control backoff reset (`~3.4 s` full recovery on tested hardware).
 - **Safe Coexistence:** Leaves Tizen Developer Mode `Host PC IP` at `127.0.0.1` (compatible with TizenTube and other sideloaded apps) and leaves SmartThings untouched.
@@ -77,6 +78,7 @@
 | **Keyboard Typing, Pointer & Key Sequences** | ✅ | ⚠️ Basic keys only | ❌ | ❌ |
 | **Full-Screen TV Alerts, `notify` & Live HA Cameras** | ✅ Built-in (`1–4` cam grid) | ❌ | ❌ | ❌ |
 | **Built-In Lovelace Card & App Logos** | ✅ Zero-config | ❌ | ❌ | ❌ |
+| **Samsung The Frame Art Mode & Upload** | ✅ Auto-detected (`:8002`) | ❌ | ❌ | ❌ |
 | **Protected by IP Allowlist + Bearer Token** | ✅ | ⚠️ Prompt only | Cloud OAuth | ❌ Unauthenticated LAN root bridge |
 
 ---
@@ -189,6 +191,7 @@ If you want local Soundbar and Q-Symphony control:
 | **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode** |
 | **TV** | `sensor` | **Active input**, **Foreground app**, **TV profile** |
 | **TV** | `binary_sensor` | **On-TV agent connected** *(with pairing status & hint)*, **IP Control connected** |
+| **TV** | `switch` | **Art mode** *(auto-created only on Samsung The Frame TVs reporting `FrameTVSupport`)* |
 | **TV** | `notify` | **Notifications** *(native `notify.send_message` full-screen TV alerts)* |
 | **TV** | `update` | **On-TV agent** *(tracks installed TV agent version vs integration release)* |
 | **Soundbar** *(optional)* | `media_player` | Independent Power, Volume, Mute, Input source, Sound mode *(works while TV is off)* |
@@ -200,6 +203,7 @@ If you want local Soundbar and Q-Symphony control:
 | **Actions** | `samsung_tizen_local.pointer` | Move, left/right click, or scroll the TV's mouse pointer |
 | **Actions** | `samsung_tizen_local.show_message` / `update_message` | Show a full-screen TV alert (with optional snapshot/image) and live-update text/caption in place without relaunching |
 | **Actions** | `samsung_tizen_local.play_camera` / `dismiss_display` | Stream 1–4 Home Assistant cameras (or direct MJPEG/JPEG URLs) full-screen or in a 2×2 grid with auto-restore |
+| **Actions** | `samsung_tizen_local.list_art` / `select_art` / `upload_art` | List stored Samsung The Frame artworks, select an artwork/matte border, or upload JPEG/PNG photos directly to My Photos |
 | **Actions** | `samsung_tizen_local.kill_app` | Force-close a running app by `app_id` |
 
 ### Bundled Dashboard Card (`custom:samsung-tizen-local-card`)
@@ -207,7 +211,7 @@ If you want local Soundbar and Q-Symphony control:
 No manual Lovelace resource configuration is required — the card is registered automatically when the integration loads.
 
 1. Open any Home Assistant dashboard → **Edit Dashboard** → **Add Card** → search for **Samsung Tizen Local**.
-2. Pick your TV `media_player` entity and optionally toggle or drag-reorder any of the 6 sections (`tv`, `soundbar`, `apps`, `remote`, `input`, `settings`):
+2. Pick your TV `media_player` entity and optionally toggle or drag-reorder any of the 7 sections (`tv`, `soundbar`, `apps`, `remote`, `input`, `settings`, `art`):
    - **Remote (`remote`)** stays clean with just the press-and-hold **D-Pad** and **Touchpad**.
    - **Input & Actions (`input`)** is an independent section whose 4 tabs can be individually selected and reordered via **`input_tabs`** in the visual editor *(has no effect if `input` is unchecked; if only 1 tab is selected, the tab switcher hides automatically)*:
      - **`url` (Open URL / YouTube):** Accepts any `http(s)://` webpage URL or YouTube video/Shorts/playlist link (`Auto`, `TizenTube`, `YouTube`, or `Browser`).
@@ -218,6 +222,7 @@ No manual Lovelace resource configuration is required — the card is registered
        - Direct **HTTP JPEG/PNG snapshot URLs** (auto-refreshed automatically)
        - Home Assistant **`/local/...`** paths and **`media-source://...`** image URIs
        - *Notes:* Raw `rtsp://` links are not playable directly by the TV WebView — add the camera to Home Assistant (Generic Camera / go2rtc / Frigate) and pick its `camera.*` entity from the dropdown instead. Prefer plain LAN `http://` URLs since older Tizen WebViews (e.g. 2019 Chromium M63) reject self-signed HTTPS certificates.
+   - **Frame Art Mode (`art`)** is auto-enabled on Samsung **The Frame** TVs reporting `FrameTVSupport: "true"` — giving a 1-click **Art Mode On/Off** toggle, **Load Gallery** artwork picker, **Matte Border** selector (`none`, `modern_warm`, `modern_polar`, `shadowbox_polar`, `shadowbox_sand`, `flexible_warm`), and **Upload** bar (accepts JPEG/PNG up to 25 MB via `http(s)://`, `/local/...`, or `media-source://...`). If manually enabled on a non-Frame TV (such as QLED TVs with Ambient Mode), the card displays a clear **`Not Supported`** notice; QLED Ambient Mode can be triggered via `samsung_tizen_local.send_keys` with `KEY_AMBIENT`.
 3. Click **Download Logos** inside the card (or press the **Download app logos** button entity) to fetch crisp public PNG icons for your installed apps into `/config/samsung_tizen_local/apps/` *(served at `/samsung_tizen_local_logos/`, keeping `/config/www/` clean)*. Drop your own `.png` / `.webp` / `.svg` files named after the app slug (e.g. `netflix.png`) or `app_id` into that folder to override any logo — existing user files are never overwritten.
 
 ```yaml
@@ -230,6 +235,7 @@ sections:
   - remote
   - input
   - settings
+  - art
 input_tabs:
   - url
   - text
@@ -294,6 +300,36 @@ data:
   caption: "Motion detected outside"
   duration: 30
   restore_source: true
+```
+
+```yaml
+# Samsung The Frame: upload a photo, list artworks, and switch into Art Mode with a matte border
+- action: samsung_tizen_local.upload_art
+  target:
+    entity_id: media_player.the_frame
+  data:
+    image_url: "media-source://media_source/local/artwork.jpg"
+    matte_id: shadowbox_polar
+    show: true
+  response_variable: uploaded
+- action: samsung_tizen_local.select_art
+  target:
+    entity_id: media_player.the_frame
+  data:
+    content_id: "{{ uploaded.content_id }}"
+    matte_id: modern_warm
+    show: true
+```
+
+```yaml
+# Samsung The Frame: automatically enter Art Mode at sunset (or toggle off at bedtime)
+trigger:
+  - trigger: sun
+    event: sunset
+action:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.the_frame_art_mode
 ```
 
 ```yaml
