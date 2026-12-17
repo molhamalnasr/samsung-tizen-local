@@ -146,7 +146,7 @@ def is_user_launchable_app(app: AppInfo) -> bool:
         return False
 
     name_lower = app.name.strip().lower()
-    if name_lower.endswith((" service", " daemon")):
+    if name_lower.endswith((" service", " daemon")) or name_lower in ("e-manual", "emanual"):
         return False
 
     if app.app_id in BUILTIN_USER_APP_IDS:
@@ -208,6 +208,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self.kickstart_agent = kickstart_agent
         self.agent_app_id = agent_app_id
         self._last_kickstart_ts = 0.0
+        self._last_apps_refresh_ts = 0.0
+        self._apps_refresh_in_flight = False
+        self._apps_refresh_queued = False
         self._last_external_speakers_ts = 0.0
         self._last_selected_external_speaker: str | None = None
         self._restore_task: asyncio.Task[Any] | None = None
@@ -547,7 +550,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                     elif self._pending_launch_app_id:
                         self._pending_launch_app_id = None
                     # 2. Detect newly spawned 3rd-party/sideloaded apps that lack visible=True.
-                    if not self._inferred_fg_app_id and had_baseline:
+                    #    Always check even when an older inferred app is still in running_apps so
+                    #    switching from App A -> App B immediately updates foreground to App B.
+                    if had_baseline:
                         for running in reversed(self.tv_state.running_apps):
                             if (
                                 running.app_id not in prev_running_ids
@@ -582,28 +587,127 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if fg is not None and (is_tizentube_app(fg.app_id) or is_official_youtube_app(fg.app_id)):
             self.tv_state.last_youtube_app_id = fg.app_id
 
-    async def async_refresh_apps(self) -> None:
-        """Fetch installed apps list, capabilities, store IDs, and version from the On-TV Agent."""
-        if self.agent_client is None or not self.agent_client.connected:
+        # Trigger an immediate debounced installed-app refresh when a Store opens/closes
+        # or when an unknown app appears in foreground_app / running_apps.
+        if had_baseline and self.tv_state.power == PowerState.ON:
+            curr_running_ids = {app.app_id for app in self.tv_state.running_apps if app.app_id}
+            store_ids = {"com.samsung.tv.store", "A2STVStore.Store"}
+            store_toggled = bool((curr_running_ids & store_ids) != (prev_running_ids & store_ids))
+            unknown_fg = fg is not None and not self._is_known_installed_app(fg)
+            unknown_running = any(
+                app.app_id not in prev_running_ids
+                and self._is_inferable_sideload_app(app)
+                and not self._is_known_installed_app(app)
+                for app in self.tv_state.running_apps
+            )
+            if store_toggled or unknown_fg or unknown_running:
+                self._schedule_apps_refresh(min_interval=10.0)
+
+    def _is_known_installed_app(self, app: AppInfo) -> bool:
+        """Return True if `app` already matches a user-launchable entry in installed_apps."""
+        if app.app_id in AMBIENT_MODE_APP_IDS or app.app_id == self.agent_app_id:
+            return True
+        name_lower = app.name.strip().casefold() if app.name else ""
+        base_name = self._base_app_name(app.name) if app.name else ""
+        for installed in self.tv_state.installed_apps:
+            if not is_user_launchable_app(installed):
+                continue
+            if installed.app_id == app.app_id:
+                return True
+            if name_lower and installed.name and installed.name.strip().casefold() == name_lower:
+                return True
+            if base_name and installed.name and self._base_app_name(installed.name) == base_name:
+                return True
+        return False
+
+    def _merge_store_apps(
+        self, apps: list[AppInfo], store_apps: list[dict[str, Any]]
+    ) -> list[AppInfo]:
+        """Merge Samsung Smart Hub Store apps (e.g. Netflix, Apple TV, Rakuten TV) without dupes."""
+        merged = list(apps)
+        known_ids: set[str] = set()
+        known_names: set[str] = set()
+        known_bases: set[str] = set()
+        for existing in apps:
+            if not is_user_launchable_app(existing):
+                continue
+            known_ids.add(existing.app_id)
+            if existing.name:
+                known_names.add(existing.name.strip().casefold())
+                base = self._base_app_name(existing.name)
+                if base:
+                    known_bases.add(base)
+
+        for item in store_apps:
+            sid = str(item.get("appId") or item.get("id") or "").strip()
+            sname = str(item.get("name") or "").strip()
+            if not sid or not sname or sid in AMBIENT_MODE_APP_IDS:
+                continue
+            candidate = AppInfo(app_id=sid, name=sname, show=True)
+            if not is_user_launchable_app(candidate):
+                continue
+            name_lower = sname.casefold()
+            base = self._base_app_name(sname)
+            if sid in known_ids or name_lower in known_names or (base and base in known_bases):
+                continue
+            merged.append(candidate)
+            known_ids.add(sid)
+            known_names.add(name_lower)
+            if base:
+                known_bases.add(base)
+        return merged
+
+    def _schedule_apps_refresh(self, *, min_interval: float = 15.0) -> None:
+        """Schedule a single-flight debounced refresh of installed & Smart Hub Store apps."""
+        if self._apps_refresh_in_flight:
             return
+        if (time.monotonic() - self._last_apps_refresh_ts) < min_interval:
+            return
+        self.hass.async_create_task(self.async_refresh_apps())
+
+    async def async_refresh_apps(self) -> None:
+        """Fetch installed apps, Smart Hub store apps, capabilities, and agent version."""
+        if self._apps_refresh_in_flight:
+            self._apps_refresh_queued = True
+            return
+        self._apps_refresh_in_flight = True
+        self._apps_refresh_queued = False
+        self._last_apps_refresh_ts = time.monotonic()
         try:
-            apps = await self.agent_client.async_list_apps()
-            self.tv_state.installed_apps = apps
-            caps = await self.agent_client.async_call("probe_capabilities")
-            self.capabilities.agent_capabilities = caps
-            if not self.tv_state.agent_version:
-                with contextlib.suppress(TizenAgentError):
-                    health = await self.agent_client.async_get_health()
-                    ver = health.get("version")
-                    if isinstance(ver, str) and ver.strip():
-                        self.tv_state.agent_version = ver.strip()
-            with contextlib.suppress(WSRemoteError, TizenAgentError):
+            apps: list[AppInfo] = list(self.tv_state.installed_apps)
+            agent_ok = self.agent_client is not None and self.agent_client.connected
+            if agent_ok and self.agent_client is not None:
+                try:
+                    apps = await self.agent_client.async_list_apps()
+                    caps = await self.agent_client.async_call("probe_capabilities")
+                    self.capabilities.agent_capabilities = caps
+                    if not self.tv_state.agent_version:
+                        with contextlib.suppress(TizenAgentError):
+                            health = await self.agent_client.async_get_health()
+                            ver = health.get("version")
+                            if isinstance(ver, str) and ver.strip():
+                                self.tv_state.agent_version = ver.strip()
+                except TizenAgentError as exc:
+                    _LOGGER.debug("Could not refresh installed apps from agent: %s", exc)
+
+            store_apps: list[dict[str, Any]] = []
+            with contextlib.suppress(WSRemoteError):
                 store_apps = await self.ws_remote.async_get_installed_apps()
-                if store_apps:
-                    await self.agent_client.async_set_store_apps(store_apps)
-            self.async_set_updated_data(self.tv_state)
-        except TizenAgentError as exc:
-            _LOGGER.debug("Could not refresh installed apps from agent: %s", exc)
+
+            if store_apps:
+                apps = self._merge_store_apps(apps, store_apps)
+                if agent_ok and self.agent_client is not None:
+                    with contextlib.suppress(TizenAgentError):
+                        await self.agent_client.async_set_store_apps(store_apps)
+
+            if apps or agent_ok:
+                self.tv_state.installed_apps = apps
+                self.async_set_updated_data(self.tv_state)
+        finally:
+            self._apps_refresh_in_flight = False
+            if self._apps_refresh_queued:
+                self._apps_refresh_queued = False
+                self.hass.async_create_task(self.async_refresh_apps())
 
     async def _async_update_data(self) -> TVState:
         """Periodic light reconciliation with :8001, IP Control, UPnP, and linked soundbar."""
@@ -669,6 +773,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             if self.kickstart_agent and (time.monotonic() - self._last_kickstart_ts) >= 60.0:
                 self._last_kickstart_ts = time.monotonic()
                 await self.rest_client.async_kickstart_app(self.agent_app_id)
+
+        # Periodically sync installed + Samsung Store apps so newly installed/removed apps
+        # appear automatically in HA, the Lovelace card, Hidden Apps, and Agent visibility checks.
+        self._schedule_apps_refresh(min_interval=60.0)
 
         await self._poll_ip_control_and_upnp()
         await self._poll_art_mode()

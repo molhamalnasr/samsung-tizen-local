@@ -32,6 +32,7 @@ LOGO_SITES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("netflix",), "netflix.com"),
     (("disney",), "disneyplus.com"),
     (("prime video", "amazon prime"), "primevideo.com"),
+    (("rakuten",), "rakuten.tv"),
     (("apple tv",), "tv.apple.com"),
     (("apple music",), "music.apple.com"),
     (("spotify",), "spotify.com"),
