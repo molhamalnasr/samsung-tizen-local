@@ -81,6 +81,10 @@ async def async_get_config_entry_diagnostics(
             "current_artwork_id": tv_state.current_artwork_id,
             "ambient_mode_on": tv_state.ambient_mode_on,
             "ambient_sleep_timer": tv_state.ambient_sleep_timer,
+            "mobilebff_sources": [asdict(src) for src in tv_state.mobilebff_sources],
+            "mobilebff_settings": {
+                key: asdict(setting) for key, setting in tv_state.mobilebff_settings.items()
+            },
             "last_error": tv_state.last_error,
         },
         "capabilities": asdict(coordinator.capabilities),

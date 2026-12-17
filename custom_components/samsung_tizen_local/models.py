@@ -45,6 +45,29 @@ class ExternalSpeaker:
     device_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class MobileBFFSource:
+    """External HDMI / TV input reported by com.samsung.tv.mobilebff (get.extsources)."""
+
+    source_id: str
+    name: str
+    current: bool = False
+    powered: bool = False
+    port_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MobileBFFSetting:
+    """Quick Settings tile reported by com.samsung.tv.mobilebff (get.settings.data)."""
+
+    key: str
+    value: str | None
+    label: str | None
+    choices: tuple[str, ...] = ()
+    dimmed: bool = False
+    placeholder: bool = False
+
+
 @dataclass(slots=True)
 class DiscoveredSoundbar:
     """Local Samsung soundbar discovered via LAN/UPnP/Cast/REST probes."""
@@ -76,6 +99,7 @@ class TVCapabilities:
     upnp_volume_available: bool | None = None
     ws_remote_available: bool = False
     frame_tv_support: bool = False
+    mobilebff_available: bool | None = None
     agent_available: bool = False
     agent_capabilities: dict[str, Any] = field(default_factory=dict)
 
@@ -109,6 +133,8 @@ class TVState:
     ambient_mode_on: bool = False
     ambient_sleep_timer: str = "Off"
     ambient_sleep_ends_at: float | None = None
+    mobilebff_sources: list[MobileBFFSource] = field(default_factory=list)
+    mobilebff_settings: dict[str, MobileBFFSetting] = field(default_factory=dict)
     daemon_connected: bool = False
     ip_control_connected: bool = False
     model: str = ""

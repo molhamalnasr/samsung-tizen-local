@@ -191,3 +191,16 @@ Supported `cmd` values:
   1. Emit `send_image` with `file_type` (`jpg` / `png`), `file_size`, `matte_id`, `portrait_matte_id`, and `conn_info: {"d2d_mode": "socket", ...}`.
   2. Wait for `ready_to_use` containing `conn_info: {"ip", "port", "key", "secured"}`.
   3. Open a raw TCP socket (wrapped with `ssl.SSLContext` **without SNI** when `secured` is true), write a 4-byte big-endian header length + UTF-8 JSON header (`fileLength`, `fileType`, `secKey`) + raw JPEG/PNG bytes, then await `image_added` for the new `content_id`.
+
+---
+
+## 7. Optional `com.samsung.tv.mobilebff` Channel (`wss://<TV_IP>:8002`)
+
+Supported on newer Samsung TVs (2022–2026 Tizen 6.5–9.0); automatically probed once and permanently disabled with zero ongoing overhead on unsupported older TVs (e.g., 2019 Tizen 5.0 Q70R where `isHost` is `false`).
+
+- **Endpoint:** `wss://<TV_IP>:8002/api/v2/channels/com.samsung.tv.mobilebff?name=<base64>&token=<token>`
+- **Event Envelope:** `ms.channel.emit` with `event: "/sec/tv/appdata/mobilebff"`, `to: "host"`, and stringified JSON `data` (`version: "0.2"`, `id`, `seqId`, `params`, `timeout`).
+- **Commands used:**
+  - `get.extsources` → returns custom HDMI/TV input labels (`sourceId: "s/source.layer.hdmi@HDMI1"`, `title: "PlayStation 5"`, `currentSource`, `powerState`).
+  - `launch.extsource` (`{"requestId": "<sourceId>"}`) → direct input switching by MobileBFF `sourceId`.
+  - `get.settings.data` (+ trailing `event.setting.update` frames) → read-only Quick Settings tiles (`s/setting.layer.gamemode`, `s/setting.layer.sleeptimer`, `s/setting.layer.energysavingsolution`). Private tiles (`network`, `bt_devices`, `more`, `support`, `multiview`) are always discarded.

@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import AMBIENT_SETTINGS_APP_ID, DEFAULT_HDMI_SOURCES, DOMAIN
+from .const import AMBIENT_SETTINGS_APP_ID, DOMAIN
 from .coordinator import SamsungTizenCoordinator, is_user_launchable_app
 from .logos import (
     LOGO_URL_BASE,
@@ -123,7 +123,7 @@ async def _build_card_payload(
     ambient_sleep_entity_id = _find_entity_id(hass, "select", f"{entry_id}_ambient_sleep_timer")
 
     return {
-        "sources": list(DEFAULT_HDMI_SOURCES),
+        "sources": coord.get_input_sources(),
         "apps": [
             {"id": app_id, "name": name, "logo": logos.get(app_id)}
             for app_id, name in sorted(apps_map.items(), key=lambda pair: pair[1].casefold())
@@ -132,7 +132,8 @@ async def _build_card_payload(
         "tv": {
             "name": coord.tv_name,
             "power": tv.power.value,
-            "input_source": tv.input_source,
+            "input_source": coord.get_display_input_source(),
+            "mobilebff_available": coord.capabilities.mobilebff_available,
             "foreground_app_id": tv.foreground_app.app_id if tv.foreground_app else None,
             "foreground_native_app_id": coord.resolve_foreground_native_app_id(),
             "foreground_app_name": tv.foreground_app.name if tv.foreground_app else None,

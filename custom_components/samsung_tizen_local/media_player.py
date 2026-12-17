@@ -98,7 +98,7 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
         fg = self.coordinator.tv_state.foreground_app
         if fg is not None:
             return fg.name
-        return self.coordinator.tv_state.input_source
+        return self.coordinator.get_display_input_source()
 
     @property
     def source_list(self) -> list[str]:

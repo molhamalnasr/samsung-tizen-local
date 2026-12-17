@@ -9,7 +9,7 @@ import logging
 import re
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,12 @@ from .adapters.ip_control import (
     IPControlUnsupportedError,
     SamsungIPControlClient,
     resolve_speaker_select_option,
+)
+from .adapters.mobilebff import (
+    MobileBFFAuthError,
+    MobileBFFError,
+    MobileBFFUnsupportedError,
+    SamsungMobileBFFClient,
 )
 from .adapters.rest_info import SamsungRestInfoClient
 from .adapters.soundbar_ip_control import SamsungSoundbarIPControlClient
@@ -69,6 +75,7 @@ from .const import (
     DOMAIN,
     EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS,
     HDMI_KEY_FALLBACK,
+    MOBILEBFF_POLL_INTERVAL_SECONDS,
     OFFICIAL_YOUTUBE_APP_IDS,
     SOUNDBAR_INPUT_SOURCES,
     SOUNDBAR_Q_SYMPHONY_SOUND_MODES,
@@ -184,6 +191,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         ip_control: SamsungIPControlClient | None = None,
         ws_remote: SamsungWSRemoteClient | None = None,
         art_mode: SamsungFrameArtClient | None = None,
+        mobilebff: SamsungMobileBFFClient | None = None,
         upnp_volume: UpnpVolumeClient | None = None,
         upnp_avtransport: UpnpAVTransportClient | None = None,
         agent_client: TizenAgentClient | None = None,
@@ -211,6 +219,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._last_apps_refresh_ts = 0.0
         self._apps_refresh_in_flight = False
         self._apps_refresh_queued = False
+        self._last_mobilebff_ts = 0.0
+        self._mobilebff_entity_listeners: list[Callable[[], None]] = []
         self._last_external_speakers_ts = 0.0
         self._last_selected_external_speaker: str | None = None
         self._restore_task: asyncio.Task[Any] | None = None
@@ -266,6 +276,14 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             session=session,
         )
         self.art_mode = art_mode or SamsungFrameArtClient(
+            host,
+            port=ws_port or profile.ws_port,
+            token=ws_token,
+            name="HomeAssistantLocal",
+            session=session,
+            on_token=self.ws_remote.set_token,
+        )
+        self.mobilebff = mobilebff or SamsungMobileBFFClient(
             host,
             port=ws_port or profile.ws_port,
             token=ws_token,
@@ -780,6 +798,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
 
         await self._poll_ip_control_and_upnp()
         await self._poll_art_mode()
+        await self._poll_mobilebff()
         await self._poll_soundbar()
         return self.tv_state
 
@@ -793,6 +812,68 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             and self.soundbar_state.connected
             and self.soundbar_state.power == PowerState.ON
         )
+
+    def register_mobilebff_entities_callback(self, callback: Callable[[], None]) -> None:
+        """Register a one-shot callback invoked if com.samsung.tv.mobilebff is detected later."""
+        if self.capabilities.mobilebff_available is True:
+            callback()
+            return
+        self._mobilebff_entity_listeners.append(callback)
+
+    async def _poll_mobilebff(self) -> None:
+        """Probe/poll optional com.samsung.tv.mobilebff for custom HDMI names & Quick Settings."""
+        if self.capabilities.mobilebff_available is False:
+            return
+        now = time.monotonic()
+        if (
+            self._last_mobilebff_ts > 0.0
+            and (now - self._last_mobilebff_ts) < MOBILEBFF_POLL_INTERVAL_SECONDS
+        ):
+            return
+        if self.ws_remote.token and self.mobilebff.token != self.ws_remote.token:
+            self.mobilebff.set_token(self.ws_remote.token)
+        if not self.mobilebff.token:
+            return
+        self._last_mobilebff_ts = now
+        try:
+            sources, settings = await self.mobilebff.async_probe_and_read()
+        except MobileBFFUnsupportedError:
+            if self.capabilities.mobilebff_available is None:
+                self.capabilities.mobilebff_available = False
+                self._record_contact("mobilebff", "unsupported")
+            return
+        except MobileBFFAuthError:
+            self._record_contact("mobilebff_auth_error", "token rejected")
+            return
+        except MobileBFFError as exc:
+            _LOGGER.debug("MobileBFF poll skipped on %s: %s", self.host, exc)
+            return
+
+        if not sources and not settings:
+            if self.capabilities.mobilebff_available is None:
+                self.capabilities.mobilebff_available = False
+                self._record_contact("mobilebff", "empty_response")
+            return
+
+        newly_detected = self.capabilities.mobilebff_available is not True
+        self.capabilities.mobilebff_available = True
+        if sources:
+            self.tv_state.mobilebff_sources = sources
+            if self.tv_state.input_source is None:
+                active_src = next((src for src in sources if src.current), None)
+                if active_src is not None:
+                    self.tv_state.input_source = active_src.port_key or active_src.name
+        if settings:
+            self.tv_state.mobilebff_settings = settings
+        if newly_detected:
+            self._record_contact(
+                "mobilebff", f"available ({len(sources)} sources, {len(settings)} settings)"
+            )
+            listeners = list(self._mobilebff_entity_listeners)
+            self._mobilebff_entity_listeners.clear()
+            for cb in listeners:
+                with contextlib.suppress(Exception):
+                    cb()
 
     async def _poll_art_mode(self) -> None:
         """Query Samsung The Frame Art Mode status when FrameTVSupport is enabled."""
@@ -1291,8 +1372,38 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 if self.capabilities.upnp_volume_available is None:
                     self.capabilities.upnp_volume_available = False
 
+    def get_input_sources(self) -> list[str]:
+        """Return TV/HDMI input names (custom MobileBFF labels when available, else HDMI1–4)."""
+        if self.tv_state.mobilebff_sources:
+            names: list[str] = []
+            seen: set[str] = set()
+            for src in self.tv_state.mobilebff_sources:
+                folded = src.name.casefold()
+                if folded not in seen:
+                    seen.add(folded)
+                    names.append(src.name)
+            if names:
+                return names
+        return list(DEFAULT_HDMI_SOURCES)
+
+    def get_display_input_source(self) -> str | None:
+        """Return the active input's custom TV name when MobileBFF provides one."""
+        raw = self.tv_state.input_source
+        if self.tv_state.mobilebff_sources:
+            if raw:
+                norm = raw.upper().replace(" ", "")
+                for src in self.tv_state.mobilebff_sources:
+                    if src.port_key and src.port_key == norm:
+                        return src.name
+                    if src.name.casefold() == raw.casefold():
+                        return src.name
+            active_src = next((src for src in self.tv_state.mobilebff_sources if src.current), None)
+            if active_src is not None:
+                return active_src.name
+        return raw
+
     def get_available_sources(self) -> list[str]:
-        sources = list(DEFAULT_HDMI_SOURCES)
+        sources = self.get_input_sources()
         seen_lower = {s.casefold() for s in sources}
         user_names = sorted(
             {app.name for app in self.tv_state.installed_apps if is_user_launchable_app(app)},
@@ -1517,14 +1628,57 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         await self._async_ws_send_key("KEY_MUTE")
 
     async def async_select_source(self, source: str) -> None:
+        # 0. Exact MobileBFF source_id (e.g. s/source.layer.hdmi@HDMI1)
+        exact_bff = next(
+            (src for src in self.tv_state.mobilebff_sources if src.source_id == source),
+            None,
+        )
+        if exact_bff is not None:
+            self._clear_inferred_foreground()
+            if self.ws_remote.token and self.mobilebff.token != self.ws_remote.token:
+                self.mobilebff.set_token(self.ws_remote.token)
+            try:
+                await self.mobilebff.async_launch_source(exact_bff.source_id)
+                self.tv_state.input_source = exact_bff.port_key or exact_bff.name
+                self.async_set_updated_data(self.tv_state)
+                return
+            except MobileBFFError as exc:
+                _LOGGER.debug("MobileBFF launch_source (%s) failed: %s", source, exc)
+                if exact_bff.port_key and exact_bff.port_key in HDMI_KEY_FALLBACK:
+                    source = exact_bff.port_key
+
         # 1. Check installed apps by name or exact app_id
         for app in self.tv_state.installed_apps:
             if source in (app.name, app.app_id):
                 await self.async_launch_app(app.app_id)
                 return
 
-        # 2. Try HDMI / TV input switching
+        # 2. Try custom MobileBFF HDMI/TV input name (e.g. "PlayStation 5")
         normalized = source.upper().replace(" ", "")
+        matched_bff = next(
+            (
+                src
+                for src in self.tv_state.mobilebff_sources
+                if src.name.casefold() == source.casefold()
+                or (src.port_key and src.port_key == normalized)
+            ),
+            None,
+        )
+        if matched_bff is not None:
+            self._clear_inferred_foreground()
+            if self.ws_remote.token and self.mobilebff.token != self.ws_remote.token:
+                self.mobilebff.set_token(self.ws_remote.token)
+            try:
+                await self.mobilebff.async_launch_source(matched_bff.source_id)
+                self.tv_state.input_source = matched_bff.port_key or matched_bff.name
+                self.async_set_updated_data(self.tv_state)
+                return
+            except MobileBFFError as exc:
+                _LOGGER.debug("MobileBFF launch_source (%s) failed: %s", matched_bff.name, exc)
+                if matched_bff.port_key:
+                    normalized = matched_bff.port_key
+
+        # 3. Try HDMI / TV input switching via IP Control or WS remote key
         if normalized in HDMI_KEY_FALLBACK:
             self._clear_inferred_foreground()
             if (

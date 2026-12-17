@@ -185,11 +185,11 @@ If you want local Soundbar and Q-Symphony control:
 
 | Device | Platform | Provided Entities / Actions |
 | :--- | :--- | :--- |
-| **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs + user apps, current running app, `playing`/`paused` state, **Local Media / TTS Casting & Media Browser** |
+| **TV** | `media_player` | Power (WoL + IP Control), exact Volume/Mute, HDMI inputs *(with automatic custom TV labels on Tizen 6.5–9.0)* + user apps, current running app, `playing`/`paused` state, **Local Media / TTS Casting & Media Browser** |
 | **TV** | `remote` | Navigation, playback, channel/number keys, power commands |
 | **TV** | `button` | **Home screen**, **Menu**, **Sources**, **Guide**, **Channel list**, **Download app logos** |
 | **TV** | `select` | **Audio output**, **Sound mode**, **Picture mode**, **Sleep timer** (`Off / 1–4 hours`) |
-| **TV** | `sensor` | **Active input**, **Foreground app** *(including live `Ambient Mode`)*, **TV profile** |
+| **TV** | `sensor` | **Active input**, **Foreground app** *(including live `Ambient Mode`)*, **TV profile**, plus automatic **Game mode**, **TV sleep timer**, and **Energy saving** diagnostic sensors on TVs supporting `com.samsung.tv.mobilebff` (2022–2026 Tizen 6.5–9.0) |
 | **TV** | `binary_sensor` | **On-TV agent connected** *(with pairing status & hint)*, **IP Control connected** |
 | **TV** | `switch` | **Art mode** *(Samsung The Frame)* or **Ambient mode** *(non-Frame QLED TVs)* |
 | **TV** | `notify` | **Notifications** *(native `notify.send_message` full-screen TV alerts)* |
