@@ -535,3 +535,80 @@ async def test_sideloaded_native_app_without_rest_visibility_is_inferred_as_fore
     assert coord.tv_state.foreground_app is not None
     assert coord.tv_state.foreground_app.app_id == "xvvl3S1bTI.TizenBrewStandalone"
     assert coord.tv_state.foreground_app.name == "TizenBrewInstaller"
+
+
+@pytest.mark.asyncio
+async def test_refresh_apps_merges_store_apps_and_replaces_inferred_foreground() -> None:
+    """Smart Hub apps (Netflix, Apple TV, Rakuten TV) merge without dupes and refresh live."""
+    hass = HomeAssistant()
+    coord = _make_coordinator(hass)
+    coord.tv_state.power = PowerState.ON
+    agent_mock = types.SimpleNamespace(
+        connected=True,
+        async_list_apps=AsyncMock(
+            return_value=[
+                AppInfo(app_id="kIciSQlYEM.plex", name="Plex - Free Movies \uff06 TV"),
+                AppInfo(app_id="com.samsung.tv.cobalt-yt", name="YouTube"),
+            ]
+        ),
+        async_call=AsyncMock(return_value={}),
+        async_get_health=AsyncMock(return_value={"version": "0.5.0"}),
+        async_set_store_apps=AsyncMock(),
+    )
+    coord.agent_client = agent_mock  # type: ignore[assignment]
+    coord.ws_remote.async_get_installed_apps = AsyncMock(  # type: ignore[method-assign]
+        return_value=[
+            {"appId": "111299001912", "name": "YouTube"},
+            {"appId": "3201512006963", "name": "Plex"},
+            {"appId": "11101200001", "name": "Netflix"},
+            {"appId": "3201807016597", "name": "Apple TV"},
+            {"appId": "3201511006428", "name": "Rakuten TV"},
+        ]
+    )
+
+    await coord.async_refresh_apps()
+
+    names = [a.name for a in coord.tv_state.installed_apps]
+    assert "Netflix" in names
+    assert "Apple TV" in names
+    assert "Rakuten TV" in names
+    # Existing Plex and YouTube must not be duplicated
+    assert names.count("YouTube") == 1
+    assert sum(1 for n in names if "plex" in n.lower()) == 1
+    agent_mock.async_set_store_apps.assert_awaited_once()
+
+    # Switching from one inferred app (Rakuten) to another newly spawned app (Apple TV) updates fg
+    coord._handle_agent_event(
+        {
+            "type": "state_snapshot",
+            "power": "on",
+            "foreground_app": None,
+            "running_apps": [{"id": "org.tizen.browser", "name": "Internet", "visible": None}],
+        }
+    )
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": None,
+            "running_apps": [
+                {"id": "org.tizen.browser", "name": "Internet", "visible": None},
+                {"id": "3201511006428", "name": "Rakuten TV", "visible": None},
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.name == "Rakuten TV"
+
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": None,
+            "running_apps": [
+                {"id": "org.tizen.browser", "name": "Internet", "visible": None},
+                {"id": "3201511006428", "name": "Rakuten TV", "visible": None},
+                {"id": "3201807016597", "name": "Apple TV", "visible": None},
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.name == "Apple TV"

@@ -722,6 +722,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       this._config.entity,
       st?.state,
       st?.attributes?.source,
+      Array.isArray(st?.attributes?.source_list) ? st.attributes.source_list.join("|") : "",
       st?.attributes?.app_id,
       st?.attributes?.native_app_id,
       st?.attributes?.daemon_connected,
