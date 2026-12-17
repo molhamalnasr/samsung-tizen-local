@@ -131,6 +131,9 @@ class SamsungTizenMediaPlayer(CoordinatorEntity[SamsungTizenCoordinator], MediaP
             attrs["agent_version"] = st.agent_version
         if st.last_youtube_app_id:
             attrs["last_youtube_app"] = st.last_youtube_app_id
+        native_app_id = self.coordinator.resolve_foreground_native_app_id()
+        if native_app_id:
+            attrs["native_app_id"] = native_app_id
         return attrs
 
     async def async_turn_on(self) -> None:

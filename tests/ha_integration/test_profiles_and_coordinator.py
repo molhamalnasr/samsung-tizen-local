@@ -224,6 +224,20 @@ async def test_coordinator_merging_fallback_and_entities() -> None:
         )
         is False
     )
+    # Discontinued/stub Cobalt firmware wrappers and background *Service apps are excluded
+    for excluded in (
+        AppInfo(app_id="com.samsung.tv.cobalt-gpm", name="GooglePlayMovie", show=True),
+        AppInfo(app_id="com.samsung.tv.cobalt-ytkids", name="YoutubeKids", show=True),
+        AppInfo(app_id="com.samsung.tv.cobalt-yttv", name="YoutubeTV", show=True),
+        AppInfo(app_id="AbCdEfGhIj.TCFBootCMP", name="TCF Boot CMP Service", show=True),
+    ):
+        assert is_user_launchable_app(excluded) is False
+    assert (
+        is_user_launchable_app(
+            AppInfo(app_id="kIciSQlYEM.plex", name="Plex - Free Movies \uff06 TV", show=True)
+        )
+        is True
+    )
 
 
 @pytest.mark.asyncio

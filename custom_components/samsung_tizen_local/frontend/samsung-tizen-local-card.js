@@ -5,7 +5,9 @@
  */
 
 const CARD_TYPE = "samsung-tizen-local-card";
+const EDITOR_TYPE = "samsung-tizen-local-card-editor";
 const DOMAIN = "samsung_tizen_local";
+const HDMI_INPUT_NAMES = new Set(["tv", "hdmi1", "hdmi2", "hdmi3", "hdmi4"]);
 const ALL_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings", "ambient", "art"];
 const DEFAULT_SECTIONS = ["tv", "soundbar", "apps", "remote", "input", "settings"];
 const SECTION_LABELS = {
@@ -124,6 +126,19 @@ function normalizeInputTabs(raw) {
   const allowed = new Set(DEFAULT_INPUT_TABS);
   const out = raw.filter((t) => allowed.has(t));
   return out.length ? out : [...DEFAULT_INPUT_TABS];
+}
+
+function normalizeHiddenApps(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : String(raw).split(",");
+  return list.map((item) => String(item || "").trim()).filter(Boolean);
+}
+
+function normalizeBaseAppName(name) {
+  return String(name || "")
+    .split(/\s+[-—–]\s+|:\s+/)[0]
+    .trim()
+    .toLowerCase();
 }
 
 const CARD_STYLES = `
@@ -610,66 +625,8 @@ export class SamsungTizenLocalCard extends HTMLElement {
     this._rendered = false;
   }
 
-  static getConfigForm() {
-    return {
-      schema: [
-        {
-          name: "entity",
-          required: true,
-          selector: {
-            entity: { domain: "media_player", integration: DOMAIN },
-          },
-        },
-        {
-          name: "title",
-          selector: { text: {} },
-        },
-        {
-          name: "sections",
-          selector: {
-            select: {
-              multiple: true,
-              reorder: true,
-              mode: "list",
-              options: ALL_SECTIONS.map((value) => ({
-                value,
-                label: SECTION_LABELS[value],
-              })),
-            },
-          },
-        },
-        {
-          name: "input_tabs",
-          selector: {
-            select: {
-              multiple: true,
-              reorder: true,
-              mode: "list",
-              options: DEFAULT_INPUT_TABS.map((value) => ({
-                value,
-                label: INPUT_TAB_LABELS[value],
-              })),
-            },
-          },
-        },
-      ],
-      computeLabel: (field) => {
-        if (field.name === "entity") return "Samsung TV (media player)";
-        if (field.name === "title") return "Custom Title (optional)";
-        if (field.name === "sections") return "Visible Sections & Order";
-        if (field.name === "input_tabs") return "Input Section Tabs & Order";
-        return undefined;
-      },
-      computeHelper: (field) => {
-        if (field.name === "sections") {
-          return "Toggle or drag to reorder card sections. Frame Art Mode requires a Samsung The Frame TV.";
-        }
-        if (field.name === "input_tabs") {
-          return 'Controls which tabs appear in the "Input & Actions" section. Has no effect if "Input & Actions" is not enabled above.';
-        }
-        return undefined;
-      },
-    };
+  static getConfigElement() {
+    return document.createElement(EDITOR_TYPE);
   }
 
   static getStubConfig(hass) {
@@ -704,6 +661,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       title: config.title || "",
       sections: normalizeSections(config.sections),
       input_tabs: inputTabs,
+      hidden_apps: normalizeHiddenApps(config.hidden_apps),
     };
     if (!inputTabs.includes(this._inputMode)) {
       this._inputMode = inputTabs[0];
@@ -765,6 +723,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       st?.state,
       st?.attributes?.source,
       st?.attributes?.app_id,
+      st?.attributes?.native_app_id,
       st?.attributes?.daemon_connected,
       st?.attributes?.ip_control_connected,
       sbSt?.state,
@@ -1046,10 +1005,31 @@ export class SamsungTizenLocalCard extends HTMLElement {
   _renderAppsSection(state) {
     const isOn = state.state !== "off" && state.state !== "unavailable";
     const sources = this._data?.sources || ["TV", "HDMI1", "HDMI2", "HDMI3", "HDMI4"];
-    const apps = this._data?.apps || [];
+    const allApps = this._data?.apps || [];
+    const hiddenSet = new Set(
+      (this._config?.hidden_apps || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean)
+    );
+    const apps = hiddenSet.size
+      ? allApps.filter((app) => {
+          const idLower = String(app.id || "").trim().toLowerCase();
+          const nameLower = String(app.name || "").trim().toLowerCase();
+          const baseLower = normalizeBaseAppName(app.name);
+          return (
+            !hiddenSet.has(idLower) && !hiddenSet.has(nameLower) && !hiddenSet.has(baseLower)
+          );
+        })
+      : allApps;
     const activeSource = state.attributes.source || "";
     const activeAppId = state.attributes.app_id || "";
+    const activeNativeAppId =
+      state.attributes.native_app_id || this._data?.tv?.foreground_native_app_id || "";
+    const activeAppName = state.attributes.app_name || activeSource;
     const daemonConnected = Boolean(state.attributes.daemon_connected);
+    const activeNameLower = activeAppName.trim().toLowerCase();
+    const activeBase = normalizeBaseAppName(activeAppName);
+    const hasExactIdMatch = apps.some(
+      (a) => a.id === activeAppId || (Boolean(activeNativeAppId) && a.id === activeNativeAppId)
+    );
 
     return `
       <div class="section">
@@ -1075,8 +1055,16 @@ export class SamsungTizenLocalCard extends HTMLElement {
             ? `<div class="app-grid">
                 ${apps
                   .map((app) => {
+                    const appNameLower = String(app.name || "").trim().toLowerCase();
                     const isActive =
-                      isOn && (app.id === activeAppId || app.name === activeSource);
+                      isOn &&
+                      (app.id === activeAppId ||
+                        (Boolean(activeNativeAppId) && app.id === activeNativeAppId) ||
+                        (!hasExactIdMatch &&
+                          ((Boolean(activeNameLower) && appNameLower === activeNameLower) ||
+                            (Boolean(activeAppId) &&
+                              Boolean(activeBase) &&
+                              normalizeBaseAppName(app.name) === activeBase))));
                     const visual = app.logo
                       ? `<img class="app-logo" src="${esc(app.logo)}" alt="${esc(app.name)}" loading="lazy">`
                       : `<div class="app-monogram" style="background:${tileColor(app.name)}">${esc(tileInitials(app.name))}</div>`;
@@ -1094,7 +1082,9 @@ export class SamsungTizenLocalCard extends HTMLElement {
                   })
                   .join("")}
               </div>`
-            : `<div class="empty-msg" style="margin-top:8px">App list loads automatically once the On-TV Agent connects.</div>`
+            : allApps.length
+              ? `<div class="empty-msg" style="margin-top:8px">All installed apps are hidden in card settings.</div>`
+              : `<div class="empty-msg" style="margin-top:8px">App list loads automatically once the On-TV Agent connects.</div>`
         }
       </div>
     `;
@@ -1990,6 +1980,192 @@ export class SamsungTizenLocalCard extends HTMLElement {
       });
     });
   }
+}
+
+class SamsungTizenLocalCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = {};
+    this._form = null;
+    this._lastSchemaKey = "";
+  }
+
+  setConfig(config) {
+    this._config = { ...(config || {}) };
+    this._syncForm(true);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._syncForm(false);
+  }
+
+  connectedCallback() {
+    this._syncForm(true);
+  }
+
+  _collectAppOptions() {
+    const seen = new Map();
+    const addOption = (raw) => {
+      const val = String(raw || "").trim();
+      if (!val) return;
+      const lower = val.toLowerCase();
+      if (HDMI_INPUT_NAMES.has(lower) || seen.has(lower)) return;
+      seen.set(lower, val);
+    };
+    const entityId = this._config?.entity;
+    const st = entityId ? this._hass?.states?.[entityId] : null;
+    const sources = Array.isArray(st?.attributes?.source_list) ? st.attributes.source_list : [];
+    sources.forEach(addOption);
+    normalizeHiddenApps(this._config?.hidden_apps).forEach(addOption);
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }
+
+  _buildSchema(showInputTabs, showHiddenApps, appOptions) {
+    const schema = [
+      {
+        name: "entity",
+        required: true,
+        selector: {
+          entity: { domain: "media_player", integration: DOMAIN },
+        },
+      },
+      {
+        name: "title",
+        selector: { text: {} },
+      },
+      {
+        name: "sections",
+        selector: {
+          select: {
+            multiple: true,
+            reorder: true,
+            mode: "list",
+            options: ALL_SECTIONS.map((value) => ({
+              value,
+              label: SECTION_LABELS[value],
+            })),
+          },
+        },
+      },
+    ];
+
+    if (showInputTabs) {
+      schema.push({
+        name: "input_tabs",
+        selector: {
+          select: {
+            multiple: true,
+            reorder: true,
+            mode: "list",
+            options: DEFAULT_INPUT_TABS.map((value) => ({
+              value,
+              label: INPUT_TAB_LABELS[value],
+            })),
+          },
+        },
+      });
+    }
+
+    if (showHiddenApps) {
+      schema.push({
+        name: "hidden_apps",
+        selector: {
+          select: {
+            multiple: true,
+            custom_value: true,
+            mode: "dropdown",
+            options: appOptions.map((value) => ({ value, label: value })),
+          },
+        },
+      });
+    }
+
+    return schema;
+  }
+
+  _ensureForm() {
+    if (this._form) return this._form;
+    const form = document.createElement("ha-form");
+    form.computeLabel = (field) => {
+      if (field.name === "entity") return "Samsung TV (media player)";
+      if (field.name === "title") return "Custom Title (optional)";
+      if (field.name === "sections") return "Visible Sections & Order";
+      if (field.name === "input_tabs") return "Input Section Tabs & Order";
+      if (field.name === "hidden_apps") return "Hidden Apps (optional)";
+      return undefined;
+    };
+    form.computeHelper = (field) => {
+      if (field.name === "sections") {
+        return "Toggle or drag to reorder card sections. Frame Art Mode requires a Samsung The Frame TV.";
+      }
+      if (field.name === "input_tabs") {
+        return 'Select and drag-reorder the tabs shown in the "Input & Actions" section.';
+      }
+      if (field.name === "hidden_apps") {
+        return "Choose installed TV apps (or type custom names / app IDs) to hide from the Apps & Inputs grid.";
+      }
+      return undefined;
+    };
+    form.addEventListener("value-changed", (ev) => {
+      ev.stopPropagation();
+      const incoming = ev.detail?.value || {};
+      const next = { ...this._config, ...incoming };
+      const cleanedHidden = normalizeHiddenApps(next.hidden_apps);
+      if (cleanedHidden.length) {
+        next.hidden_apps = cleanedHidden;
+      } else {
+        delete next.hidden_apps;
+      }
+      if (!next.title) {
+        delete next.title;
+      }
+      this._config = next;
+      this._syncForm(true);
+      this.dispatchEvent(
+        new CustomEvent("config-changed", {
+          detail: { config: next },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    });
+    this.shadowRoot.appendChild(form);
+    this._form = form;
+    return form;
+  }
+
+  _syncForm(forceData) {
+    if (!this.isConnected && !this._form) return;
+    const form = this._ensureForm();
+    const sections = normalizeSections(this._config?.sections);
+    const showInputTabs = sections.includes("input");
+    const showHiddenApps = sections.includes("apps");
+    const appOptions = showHiddenApps ? this._collectAppOptions() : [];
+    const schemaKey = `${showInputTabs ? 1 : 0}|${showHiddenApps ? 1 : 0}|${appOptions.join("\u001f")}`;
+
+    if (this._hass) {
+      form.hass = this._hass;
+    }
+    if (schemaKey !== this._lastSchemaKey) {
+      this._lastSchemaKey = schemaKey;
+      form.schema = this._buildSchema(showInputTabs, showHiddenApps, appOptions);
+    }
+    if (forceData || !form.data) {
+      form.data = {
+        ...this._config,
+        sections,
+        input_tabs: normalizeInputTabs(this._config?.input_tabs),
+        hidden_apps: normalizeHiddenApps(this._config?.hidden_apps),
+      };
+    }
+  }
+}
+
+if (!customElements.get(EDITOR_TYPE)) {
+  customElements.define(EDITOR_TYPE, SamsungTizenLocalCardEditor);
 }
 
 if (!customElements.get(CARD_TYPE)) {
