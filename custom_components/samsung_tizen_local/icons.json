@@ -30,6 +30,17 @@
         "default": "mdi:timer-outline"
       }
     },
+    "sensor": {
+      "game_mode": {
+        "default": "mdi:gamepad-variant-outline"
+      },
+      "tv_sleep_timer": {
+        "default": "mdi:sleep"
+      },
+      "energy_saving": {
+        "default": "mdi:leaf"
+      }
+    },
     "switch": {
       "art_mode": {
         "default": "mdi:image-frame"

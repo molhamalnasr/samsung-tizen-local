@@ -68,6 +68,8 @@ SPEAKER_SELECT_OPTIONS = ("Internal", "External", "AudioOut/Optical")
 DEFAULT_PICTURE_MODES = ("Dynamic", "Standard", "Natural", "Movie", "FilmmakerMode", "Eco")
 DEFAULT_SOUND_MODES = ("Standard", "Adaptive Sound", "Amplify", "Optimized", "Movie")
 EXTERNAL_SPEAKER_POLL_INTERVAL_SECONDS = 60.0
+MOBILEBFF_POLL_INTERVAL_SECONDS = 60.0
+MOBILEBFF_DIAGNOSTIC_KEYS = ("gamemode", "sleeptimer", "energysavingsolution")
 
 OFFICIAL_YOUTUBE_APP_IDS = (
     "111299001912",

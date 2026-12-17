@@ -112,6 +112,17 @@
         "name": "Sleep timer"
       }
     },
+    "sensor": {
+      "game_mode": {
+        "name": "Game mode"
+      },
+      "tv_sleep_timer": {
+        "name": "TV sleep timer"
+      },
+      "energy_saving": {
+        "name": "Energy saving"
+      }
+    },
     "switch": {
       "art_mode": {
         "name": "Art mode"
