@@ -342,3 +342,196 @@ async def test_download_app_logos_button_press(tmp_path: Path) -> None:
     called_apps = mock_dl.call_args.args[1]
     assert "111299001912" in called_apps
     assert "com.samsung.tv.org.tizen.system" not in called_apps
+
+
+@pytest.mark.asyncio
+async def test_store_aliased_foreground_app_exposes_native_app_id(tmp_path: Path) -> None:
+    """Plex reports store ID 3201512006963 / 'Plex' while installed as kIciSQlYEM.plex."""
+    from custom_components.samsung_tizen_local.frontend import _build_card_payload
+    from custom_components.samsung_tizen_local.media_player import SamsungTizenMediaPlayer
+
+    hass = HomeAssistant()
+    hass.config = types.SimpleNamespace(path=lambda *parts: str(tmp_path.joinpath(*parts)))
+    coord = _make_coordinator(hass)
+    coord.tv_state.installed_apps = [
+        AppInfo(app_id="kIciSQlYEM.plex", name="Plex - Free Movies \uff06 TV"),
+        AppInfo(app_id="com.samsung.tv.cobalt-yt", name="YouTube"),
+    ]
+    coord.tv_state.foreground_app = AppInfo(
+        app_id="3201512006963", name="Plex", package_id="", visible=True
+    )
+    coord.tv_state.running_apps = [
+        AppInfo(app_id="kIciSQlYEM.plex", name="Plex", visible=True),
+    ]
+
+    entry = ConfigEntry(entry_id="entry_plex", title="Living Room TV")
+    player = SamsungTizenMediaPlayer(coord, entry)
+    assert player.app_id == "3201512006963"
+    assert player.app_name == "Plex"
+    assert player.extra_state_attributes["native_app_id"] == "kIciSQlYEM.plex"
+
+    fake_registry = types.SimpleNamespace(async_get_entity_id=lambda *_args: None)
+    with patch(
+        "custom_components.samsung_tizen_local.frontend.er.async_get",
+        return_value=fake_registry,
+    ):
+        payload = await _build_card_payload(hass, "entry_plex", coord)
+    assert payload["tv"]["foreground_app_id"] == "3201512006963"
+    assert payload["tv"]["foreground_native_app_id"] == "kIciSQlYEM.plex"
+
+    # Even without a visible running_apps entry, base-name matching resolves Plex -> kIciSQlYEM.plex
+    coord.tv_state.running_apps = []
+    assert coord.resolve_foreground_native_app_id() == "kIciSQlYEM.plex"
+
+
+@pytest.mark.asyncio
+async def test_kill_app_handles_store_id_and_launcher_stub_fallback() -> None:
+    """kill_app resolves native IDs and falls back to KEY_EXIT for launcher stubs."""
+    hass = HomeAssistant()
+    coord = _make_coordinator(hass)
+    coord.tv_state.installed_apps = [
+        AppInfo(app_id="evKhCgZelL.AmazonIgnitionLauncher2", name="Prime Video"),
+        AppInfo(app_id="kIciSQlYEM.plex", name="Plex - Free Movies \uff06 TV"),
+    ]
+    agent_mock = types.SimpleNamespace(
+        connected=True,
+        async_kill_app=AsyncMock(return_value=0),
+    )
+    coord.agent_client = agent_mock  # type: ignore[assignment]
+    coord.async_send_key = AsyncMock()  # type: ignore[method-assign]
+
+    # 1. Prime Video launcher stub is active: agent kills 0 contexts -> falls back to KEY_EXIT
+    coord.tv_state.foreground_app = AppInfo(app_id="3201512006785", name="Prime Video")
+    coord.tv_state.running_apps = []
+    assert await coord.async_kill_app("evKhCgZelL.AmazonIgnitionLauncher2") == 1
+    coord.async_send_key.assert_awaited_once_with("KEY_EXIT")
+
+    # 2. Plex active: caller passes numeric store ID -> resolves and kills native kIciSQlYEM.plex
+    coord.async_send_key.reset_mock()
+    agent_mock.async_kill_app = AsyncMock(
+        side_effect=lambda aid: 1 if aid == "kIciSQlYEM.plex" else 0
+    )
+    coord.tv_state.foreground_app = AppInfo(app_id="3201512006963", name="Plex")
+    coord.tv_state.running_apps = [AppInfo(app_id="kIciSQlYEM.plex", name="Plex", visible=True)]
+    assert await coord.async_kill_app("3201512006963") == 1
+    coord.async_send_key.assert_not_awaited()
+
+    # 3. Non-foreground app with 0 contexts never sends KEY_EXIT
+    agent_mock.async_kill_app = AsyncMock(return_value=0)
+    assert await coord.async_kill_app("com.example.notrunning") == 0
+    coord.async_send_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sideloaded_native_app_without_rest_visibility_is_inferred_as_foreground() -> None:
+    """Apps like TizenBrewInstaller (:8001 404, visible=None) still highlight and allow kill."""
+    hass = HomeAssistant()
+    coord = _make_coordinator(hass)
+    coord.tv_state.power = PowerState.ON
+    coord.tv_state.installed_apps = [
+        AppInfo(app_id="xvvl3S1bTI.TizenBrewStandalone", name="TizenBrewInstaller"),
+        AppInfo(app_id="org.tizen.browser", name="Internet"),
+    ]
+    agent_mock = types.SimpleNamespace(
+        connected=True,
+        async_launch_app=AsyncMock(),
+        async_kill_app=AsyncMock(return_value=1),
+    )
+    coord.agent_client = agent_mock  # type: ignore[assignment]
+    coord.ws_remote.async_send_key = AsyncMock()  # type: ignore[method-assign]
+
+    # Initial snapshot with background org.tizen.browser (visible=None) must NOT infer foreground
+    coord._handle_agent_event(
+        {
+            "type": "state_snapshot",
+            "power": "on",
+            "foreground_app": None,
+            "running_apps": [
+                {"id": "org.tizen.browser", "name": "Internet", "visible": None},
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is None
+
+    # User opens TizenBrewInstaller -> newly appears in running_apps with visible=None
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": None,
+            "running_apps": [
+                {"id": "org.tizen.browser", "name": "Internet", "visible": None},
+                {
+                    "id": "xvvl3S1bTI.TizenBrewStandalone",
+                    "name": "TizenBrewInstaller",
+                    "visible": None,
+                },
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.app_id == "xvvl3S1bTI.TizenBrewStandalone"
+    assert coord.tv_state.foreground_app.name == "TizenBrewInstaller"
+
+    # Killing it clears foreground_app immediately
+    assert await coord.async_kill_app("xvvl3S1bTI.TizenBrewStandalone") == 1
+    assert coord.tv_state.foreground_app is None
+
+    # Re-launching when already in running_apps (visible=None) restores foreground immediately
+    await coord.async_launch_app("xvvl3S1bTI.TizenBrewStandalone")
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.name == "TizenBrewInstaller"
+
+    # Pressing KEY_HOME clears inferred foreground
+    await coord.async_send_key("KEY_HOME")
+    assert coord.tv_state.foreground_app is None
+
+    # Switching from YouTube -> TizenBrewInstaller (already in running_apps with visible=False)
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": {"id": "111299001912", "name": "YouTube", "visible": True},
+            "running_apps": [
+                {"id": "com.samsung.tv.cobalt-yt", "name": "YouTube", "visible": True},
+                {
+                    "id": "xvvl3S1bTI.TizenBrewStandalone",
+                    "name": "TizenBrewInstaller",
+                    "visible": False,
+                },
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.name == "YouTube"
+    await coord.async_launch_app("xvvl3S1bTI.TizenBrewStandalone")
+    # Brief tick where YouTube is still visible before hiding, then YouTube hides (fg=None)
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": {"id": "111299001912", "name": "YouTube", "visible": True},
+            "running_apps": [
+                {"id": "com.samsung.tv.cobalt-yt", "name": "YouTube", "visible": True},
+                {
+                    "id": "xvvl3S1bTI.TizenBrewStandalone",
+                    "name": "TizenBrewInstaller",
+                    "visible": False,
+                },
+            ],
+        }
+    )
+    coord._handle_agent_event(
+        {
+            "type": "app_changed",
+            "foreground_app": None,
+            "running_apps": [
+                {"id": "com.samsung.tv.cobalt-yt", "name": "YouTube", "visible": False},
+                {
+                    "id": "xvvl3S1bTI.TizenBrewStandalone",
+                    "name": "TizenBrewInstaller",
+                    "visible": False,
+                },
+            ],
+        }
+    )
+    assert coord.tv_state.foreground_app is not None
+    assert coord.tv_state.foreground_app.app_id == "xvvl3S1bTI.TizenBrewStandalone"
+    assert coord.tv_state.foreground_app.name == "TizenBrewInstaller"

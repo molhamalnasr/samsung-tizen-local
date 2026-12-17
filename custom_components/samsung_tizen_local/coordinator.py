@@ -85,9 +85,6 @@ _PKG_USER_APP_RE = re.compile(r"^[A-Za-z0-9]{10}\.")
 BUILTIN_USER_APP_IDS = frozenset(
     {
         "com.samsung.tv.cobalt-yt",
-        "com.samsung.tv.cobalt-ytkids",
-        "com.samsung.tv.cobalt-yttv",
-        "com.samsung.tv.cobalt-gpm",
         "com.samsung.tv.coba.internet",
         "com.samsung.tv.gallery",
         "com.samsung.tv.iot-dashboard",
@@ -146,6 +143,10 @@ def is_user_launchable_app(app: AppInfo) -> bool:
 
     suffix = app.app_id.rsplit(".", 1)[-1].lower()
     if any(suffix.endswith(bad) for bad in _BACKGROUND_SUFFIXES):
+        return False
+
+    name_lower = app.name.strip().lower()
+    if name_lower.endswith((" service", " daemon")):
         return False
 
     if app.app_id in BUILTIN_USER_APP_IDS:
@@ -217,6 +218,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._ambient_prev_app_name: str | None = None
         self._ambient_entered_ts: float = 0.0
         self._last_user_app: tuple[str, str, float] | None = None
+        self._inferred_fg_app_id: str | None = None
+        self._pending_launch_app_id: str | None = None
+        self._pending_launch_ts: float = 0.0
+        self._running_apps_initialized: bool = False
         self._display_active: bool = False
         self._display_restore_enabled: bool = False
         self._display_prev_app_id: str | None = None
@@ -371,6 +376,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self._apply_apps_payload(
                 payload.get("foreground_app"),
                 payload.get("running_apps"),
+                is_snapshot=True,
             )
             self._apply_playback_payload(payload.get("playback"))
             if isinstance(payload.get("version"), str) and payload["version"].strip():
@@ -388,6 +394,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 self.tv_state.foreground_app = None
                 self.tv_state.running_apps = []
                 self.tv_state.ambient_mode_on = False
+                self._inferred_fg_app_id = None
+                self._pending_launch_app_id = None
+                self._running_apps_initialized = False
                 self._clear_ambient_prev_app(clear_recent=True)
                 self._cancel_ambient_sleep_timer()
                 self._cancel_ambient_restore_task()
@@ -422,11 +431,56 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         elif val in ("off", "unreachable"):
             self.tv_state.power = PowerState.OFF
 
-    def _apply_apps_payload(self, fg_raw: Any, running_raw: Any) -> None:
+    def _is_inferable_sideload_app(self, app: AppInfo) -> bool:
+        """Return True for 3rd-party/sideloaded apps that may lack :8001 visibility telemetry."""
+        return (
+            app.app_id != self.agent_app_id
+            and app.app_id not in BUILTIN_USER_APP_IDS
+            and app.app_id not in AMBIENT_MODE_APP_IDS
+            and is_user_launchable_app(app)
+        )
+
+    def _lookup_app_info(self, app_id: str, fallback: AppInfo | None = None) -> AppInfo:
+        for installed in self.tv_state.installed_apps:
+            if installed.app_id == app_id:
+                return AppInfo(
+                    app_id=installed.app_id,
+                    name=installed.name or (fallback.name if fallback else app_id),
+                    package_id=installed.package_id or (fallback.package_id if fallback else ""),
+                    visible=True,
+                )
+        if fallback is not None:
+            return AppInfo(
+                app_id=fallback.app_id,
+                name=fallback.name or fallback.app_id,
+                package_id=fallback.package_id,
+                visible=True,
+            )
+        return AppInfo(app_id=app_id, name=app_id, visible=True)
+
+    def _clear_inferred_foreground(self, *, notify: bool = False) -> None:
+        inferred = self._inferred_fg_app_id
+        self._inferred_fg_app_id = None
+        self._pending_launch_app_id = None
+        if (
+            inferred
+            and self.tv_state.foreground_app is not None
+            and self.tv_state.foreground_app.app_id == inferred
+        ):
+            self.tv_state.foreground_app = None
+            if notify:
+                self.async_set_updated_data(self.tv_state)
+
+    def _apply_apps_payload(
+        self, fg_raw: Any, running_raw: Any, *, is_snapshot: bool = False
+    ) -> None:
+        prev_running_ids = {app.app_id for app in self.tv_state.running_apps if app.app_id}
+        had_baseline = self._running_apps_initialized and not is_snapshot
         if isinstance(running_raw, list):
             self.tv_state.running_apps = [
                 AppInfo.from_dict(item) for item in running_raw if isinstance(item, dict)
             ]
+            self._running_apps_initialized = True
         fg = AppInfo.from_dict(fg_raw) if isinstance(fg_raw, dict) and fg_raw.get("id") else None
         ambient_app = next(
             (app for app in self.tv_state.running_apps if app.app_id in AMBIENT_MODE_APP_IDS),
@@ -436,6 +490,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         if fg is None and ambient_app is not None and self.tv_state.power == PowerState.ON:
             if not was_ambient and self._ambient_prev_app_id is None:
                 self._capture_ambient_prev_app(allow_recent_fallback=True)
+            self._inferred_fg_app_id = None
+            self._pending_launch_app_id = None
             self.tv_state.ambient_mode_on = True
             self.tv_state.foreground_app = AppInfo(
                 app_id=ambient_app.app_id,
@@ -454,14 +510,75 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.ambient_mode_on = True
         else:
             self.tv_state.ambient_mode_on = False
-            self.tv_state.foreground_app = fg
             if fg is not None:
+                self._inferred_fg_app_id = None
+                self.tv_state.foreground_app = fg
+                resolved_id = self._resolve_launchable_app_id(fg)
+                if self._pending_launch_app_id and (
+                    self._pending_launch_app_id in (fg.app_id, resolved_id)
+                    or (time.monotonic() - self._pending_launch_ts) >= 6.0
+                ):
+                    self._pending_launch_app_id = None
                 if fg.app_id not in AMBIENT_MODE_APP_IDS and fg.app_id != self.agent_app_id:
-                    resolved_id = self._resolve_launchable_app_id(fg)
                     self._last_user_app = (resolved_id, fg.name, time.monotonic())
                 self._clear_ambient_prev_app()
-            elif was_ambient:
-                self._clear_ambient_prev_app()
+            else:
+                if was_ambient:
+                    self._clear_ambient_prev_app()
+                inferred_app: AppInfo | None = None
+                if self.tv_state.power == PowerState.ON:
+                    # 1. Promote an app explicitly launched from HA if Tizen does not report
+                    #    visible=True for it (e.g. sideloaded native/TizenBrew apps).
+                    if (
+                        self._pending_launch_app_id
+                        and (time.monotonic() - self._pending_launch_ts) <= 10.0
+                    ):
+                        pending_running = next(
+                            (
+                                running
+                                for running in self.tv_state.running_apps
+                                if running.app_id == self._pending_launch_app_id
+                            ),
+                            None,
+                        )
+                        if pending_running is not None:
+                            self._inferred_fg_app_id = pending_running.app_id
+                            self._pending_launch_app_id = None
+                    elif self._pending_launch_app_id:
+                        self._pending_launch_app_id = None
+                    # 2. Detect newly spawned 3rd-party/sideloaded apps that lack visible=True.
+                    if not self._inferred_fg_app_id and had_baseline:
+                        for running in reversed(self.tv_state.running_apps):
+                            if (
+                                running.app_id not in prev_running_ids
+                                and self._is_inferable_sideload_app(running)
+                            ):
+                                self._inferred_fg_app_id = running.app_id
+                                break
+                    # 3. Keep active inferred app while it stays in running_apps.
+                    if self._inferred_fg_app_id:
+                        matched = next(
+                            (
+                                running
+                                for running in self.tv_state.running_apps
+                                if running.app_id == self._inferred_fg_app_id
+                            ),
+                            None,
+                        )
+                        if matched is not None:
+                            inferred_app = self._lookup_app_info(matched.app_id, matched)
+                        else:
+                            self._inferred_fg_app_id = None
+                else:
+                    self._inferred_fg_app_id = None
+                    self._pending_launch_app_id = None
+                self.tv_state.foreground_app = inferred_app
+                if inferred_app is not None:
+                    self._last_user_app = (
+                        inferred_app.app_id,
+                        inferred_app.name,
+                        time.monotonic(),
+                    )
         if fg is not None and (is_tizentube_app(fg.app_id) or is_official_youtube_app(fg.app_id)):
             self.tv_state.last_youtube_app_id = fg.app_id
 
@@ -496,6 +613,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
             self.tv_state.ambient_mode_on = False
+            self._inferred_fg_app_id = None
+            self._pending_launch_app_id = None
+            self._running_apps_initialized = False
             self._clear_ambient_prev_app(clear_recent=True)
             self._cancel_ambient_sleep_timer()
             self._cancel_ambient_restore_task()
@@ -532,6 +652,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             self.tv_state.foreground_app = None
             self.tv_state.running_apps = []
             self.tv_state.ambient_mode_on = False
+            self._inferred_fg_app_id = None
+            self._pending_launch_app_id = None
+            self._running_apps_initialized = False
             self._clear_ambient_prev_app(clear_recent=True)
             self._cancel_ambient_sleep_timer()
             self._cancel_ambient_restore_task()
@@ -737,6 +860,23 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
     def ambient_previous_app_name(self) -> str | None:
         return self._ambient_prev_app_name
 
+    @staticmethod
+    def _base_app_name(name: str) -> str:
+        """Strip marketing subtitles like 'Plex - Free Movies & TV' -> 'plex'."""
+        for sep in (" - ", " — ", " – ", ": "):
+            if sep in name:
+                name = name.split(sep, 1)[0]
+        return name.strip().casefold()
+
+    def resolve_foreground_native_app_id(self) -> str | None:
+        """Return the native Tizen app_id for the current foreground app (e.g. kIciSQlYEM.plex)."""
+        fg = self.tv_state.foreground_app
+        if fg is None:
+            return None
+        if fg.app_id in AMBIENT_MODE_APP_IDS:
+            return fg.app_id
+        return self._resolve_launchable_app_id(fg)
+
     def _resolve_launchable_app_id(self, app: AppInfo) -> str:
         """Prefer the native installed Tizen app_id over a numeric store_id when launching.
 
@@ -746,6 +886,22 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         for installed in self.tv_state.installed_apps:
             if installed.app_id == app.app_id:
                 return installed.app_id
+        # On-TV Agent preserves the native Tizen app_id on the visible running_apps entry
+        # even when foreground_app.app_id is rewritten to a numeric Samsung Store ID.
+        fg = self.tv_state.foreground_app
+        if fg is None or fg.app_id == app.app_id:
+            visible_running = next(
+                (
+                    running
+                    for running in self.tv_state.running_apps
+                    if running.visible is True
+                    and running.app_id
+                    and running.app_id not in AMBIENT_MODE_APP_IDS
+                ),
+                None,
+            )
+            if visible_running is not None:
+                return visible_running.app_id
         if app.name:
             name_lower = app.name.casefold()
             name_matches = [
@@ -761,6 +917,15 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                         return installed.app_id
             if name_matches:
                 return name_matches[0].app_id
+            base = self._base_app_name(app.name)
+            if base:
+                base_matches = [
+                    installed
+                    for installed in self.tv_state.installed_apps
+                    if installed.name and self._base_app_name(installed.name) == base
+                ]
+                if len(base_matches) == 1:
+                    return base_matches[0].app_id
         return app.app_id
 
     def _clear_ambient_prev_app(self, *, clear_recent: bool = False) -> None:
@@ -1253,6 +1418,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         # 2. Try HDMI / TV input switching
         normalized = source.upper().replace(" ", "")
         if normalized in HDMI_KEY_FALLBACK:
+            self._clear_inferred_foreground()
             if (
                 self.ip_control is not None
                 and self.capabilities.ip_control_input_source is not False
@@ -1275,21 +1441,70 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         await self.async_launch_app(source)
 
     async def async_launch_app(self, app_id: str) -> None:
+        launched = False
         if self.agent_client is not None and self.agent_client.connected:
             try:
                 await self.agent_client.async_launch_app(app_id)
-                return
+                launched = True
             except TizenAgentError:
                 pass
-        try:
-            await self.ws_remote.async_launch_app(app_id)
-        except WSRemoteError:
-            await self.rest_client.async_kickstart_app(app_id)
+        if not launched:
+            try:
+                await self.ws_remote.async_launch_app(app_id)
+                launched = True
+            except WSRemoteError:
+                await self.rest_client.async_kickstart_app(app_id)
+                launched = True
+        info = self._lookup_app_info(app_id)
+        if self._is_inferable_sideload_app(info):
+            self._pending_launch_app_id = app_id
+            self._pending_launch_ts = time.monotonic()
+            # If already running and no other app is visible, show it right away.
+            running_match = next(
+                (app for app in self.tv_state.running_apps if app.app_id == app_id),
+                None,
+            )
+            if running_match is not None and (
+                self.tv_state.foreground_app is None
+                or self.tv_state.foreground_app.app_id == self._inferred_fg_app_id
+            ):
+                self._inferred_fg_app_id = app_id
+                self._pending_launch_app_id = None
+                self.tv_state.foreground_app = self._lookup_app_info(app_id, running_match)
+                self.async_set_updated_data(self.tv_state)
 
     async def async_kill_app(self, app_id: str) -> int:
-        if self.agent_client is not None and self.agent_client.connected:
-            return await self.agent_client.async_kill_app(app_id)
-        raise TizenAgentError("kill_app requires connected On-TV Agent")
+        if self.agent_client is None or not self.agent_client.connected:
+            raise TizenAgentError("kill_app requires connected On-TV Agent")
+
+        fg = self.tv_state.foreground_app
+        native_fg_id = self.resolve_foreground_native_app_id()
+        targets_foreground = fg is not None and app_id in (fg.app_id, native_fg_id)
+
+        killed = await self.agent_client.async_kill_app(app_id)
+        if killed > 0:
+            if app_id == self._inferred_fg_app_id:
+                self._clear_inferred_foreground(notify=True)
+            return killed
+
+        # If caller passed a numeric Store ID (e.g. 3201512006963 for Plex) while the native
+        # Tizen context runs under another ID (kIciSQlYEM.plex), try killing the native ID too.
+        if targets_foreground and native_fg_id and native_fg_id != app_id:
+            killed = await self.agent_client.async_kill_app(native_fg_id)
+            if killed > 0:
+                if native_fg_id == self._inferred_fg_app_id:
+                    self._clear_inferred_foreground(notify=True)
+                return killed
+
+        # Launcher-stub apps (e.g. Prime Video's evKhCgZelL.AmazonIgnitionLauncher2) hand off
+        # playback to a separate hidden/native runtime not exposed to tizen.application.kill();
+        # fall back to KEY_EXIT when closing the active foreground app.
+        if targets_foreground:
+            await self.async_send_key("KEY_EXIT")
+            self._clear_inferred_foreground(notify=True)
+            return 1
+
+        return 0
 
     async def async_send_key(self, key: str) -> None:
         try:
@@ -1298,13 +1513,28 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             if self.ip_control is not None:
                 try:
                     await self.ip_control.async_send_key(key)
-                    return
                 except IPControlError:
-                    pass
-            raise HomeAssistantError(
-                f"Could not send remote command to {self.tv_name} ({self.host}). "
-                "Verify the TV is reachable and remote access is allowed."
-            ) from None
+                    raise HomeAssistantError(
+                        f"Could not send remote command to {self.tv_name} ({self.host}). "
+                        "Verify the TV is reachable and remote access is allowed."
+                    ) from None
+            else:
+                raise HomeAssistantError(
+                    f"Could not send remote command to {self.tv_name} ({self.host}). "
+                    "Verify the TV is reachable and remote access is allowed."
+                ) from None
+        if key in (
+            "KEY_EXIT",
+            "KEY_HOME",
+            "KEY_SOURCE",
+            "KEY_TV",
+            "KEY_HDMI",
+            "KEY_HDMI1",
+            "KEY_HDMI2",
+            "KEY_HDMI3",
+            "KEY_HDMI4",
+        ):
+            self._clear_inferred_foreground(notify=True)
 
     async def async_send_keys(
         self,

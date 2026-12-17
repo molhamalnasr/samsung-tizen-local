@@ -39,6 +39,18 @@ const MATTE_OPTIONS = [
   { value: "shadowbox_sand", label: "Shadowbox · Sand" },
   { value: "flexible_warm", label: "Flexible · Warm" },
 ];
+const COMMON_HIDEABLE_APPS = [
+  "Apps",
+  "Gallery",
+  "Internet",
+  "LiveTV",
+  "SmartThings",
+  "Universal Guide",
+  "TV Cast",
+  "Apps2Samsung TV-Store",
+  "TizenBrewInstaller",
+  "TizenBrewNextGeneration",
+];
 
 const TILE_PALETTE = [
   "#e53935",
@@ -124,6 +136,19 @@ function normalizeInputTabs(raw) {
   const allowed = new Set(DEFAULT_INPUT_TABS);
   const out = raw.filter((t) => allowed.has(t));
   return out.length ? out : [...DEFAULT_INPUT_TABS];
+}
+
+function normalizeHiddenApps(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : String(raw).split(",");
+  return list.map((item) => String(item || "").trim()).filter(Boolean);
+}
+
+function normalizeBaseAppName(name) {
+  return String(name || "")
+    .split(/\s+[-—–]\s+|:\s+/)[0]
+    .trim()
+    .toLowerCase();
 }
 
 const CARD_STYLES = `
@@ -652,12 +677,24 @@ export class SamsungTizenLocalCard extends HTMLElement {
             },
           },
         },
+        {
+          name: "hidden_apps",
+          selector: {
+            select: {
+              multiple: true,
+              custom_value: true,
+              mode: "dropdown",
+              options: COMMON_HIDEABLE_APPS,
+            },
+          },
+        },
       ],
       computeLabel: (field) => {
         if (field.name === "entity") return "Samsung TV (media player)";
         if (field.name === "title") return "Custom Title (optional)";
         if (field.name === "sections") return "Visible Sections & Order";
         if (field.name === "input_tabs") return "Input Section Tabs & Order";
+        if (field.name === "hidden_apps") return "Hidden Apps (optional)";
         return undefined;
       },
       computeHelper: (field) => {
@@ -666,6 +703,9 @@ export class SamsungTizenLocalCard extends HTMLElement {
         }
         if (field.name === "input_tabs") {
           return 'Controls which tabs appear in the "Input & Actions" section. Has no effect if "Input & Actions" is not enabled above.';
+        }
+        if (field.name === "hidden_apps") {
+          return 'Pick or type app names (or app IDs) to hide from the "Apps & Inputs" grid. Leave empty to show all apps.';
         }
         return undefined;
       },
@@ -704,6 +744,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       title: config.title || "",
       sections: normalizeSections(config.sections),
       input_tabs: inputTabs,
+      hidden_apps: normalizeHiddenApps(config.hidden_apps),
     };
     if (!inputTabs.includes(this._inputMode)) {
       this._inputMode = inputTabs[0];
@@ -765,6 +806,7 @@ export class SamsungTizenLocalCard extends HTMLElement {
       st?.state,
       st?.attributes?.source,
       st?.attributes?.app_id,
+      st?.attributes?.native_app_id,
       st?.attributes?.daemon_connected,
       st?.attributes?.ip_control_connected,
       sbSt?.state,
@@ -1046,10 +1088,31 @@ export class SamsungTizenLocalCard extends HTMLElement {
   _renderAppsSection(state) {
     const isOn = state.state !== "off" && state.state !== "unavailable";
     const sources = this._data?.sources || ["TV", "HDMI1", "HDMI2", "HDMI3", "HDMI4"];
-    const apps = this._data?.apps || [];
+    const allApps = this._data?.apps || [];
+    const hiddenSet = new Set(
+      (this._config?.hidden_apps || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean)
+    );
+    const apps = hiddenSet.size
+      ? allApps.filter((app) => {
+          const idLower = String(app.id || "").trim().toLowerCase();
+          const nameLower = String(app.name || "").trim().toLowerCase();
+          const baseLower = normalizeBaseAppName(app.name);
+          return (
+            !hiddenSet.has(idLower) && !hiddenSet.has(nameLower) && !hiddenSet.has(baseLower)
+          );
+        })
+      : allApps;
     const activeSource = state.attributes.source || "";
     const activeAppId = state.attributes.app_id || "";
+    const activeNativeAppId =
+      state.attributes.native_app_id || this._data?.tv?.foreground_native_app_id || "";
+    const activeAppName = state.attributes.app_name || activeSource;
     const daemonConnected = Boolean(state.attributes.daemon_connected);
+    const activeNameLower = activeAppName.trim().toLowerCase();
+    const activeBase = normalizeBaseAppName(activeAppName);
+    const hasExactIdMatch = apps.some(
+      (a) => a.id === activeAppId || (Boolean(activeNativeAppId) && a.id === activeNativeAppId)
+    );
 
     return `
       <div class="section">
@@ -1075,8 +1138,16 @@ export class SamsungTizenLocalCard extends HTMLElement {
             ? `<div class="app-grid">
                 ${apps
                   .map((app) => {
+                    const appNameLower = String(app.name || "").trim().toLowerCase();
                     const isActive =
-                      isOn && (app.id === activeAppId || app.name === activeSource);
+                      isOn &&
+                      (app.id === activeAppId ||
+                        (Boolean(activeNativeAppId) && app.id === activeNativeAppId) ||
+                        (!hasExactIdMatch &&
+                          ((Boolean(activeNameLower) && appNameLower === activeNameLower) ||
+                            (Boolean(activeAppId) &&
+                              Boolean(activeBase) &&
+                              normalizeBaseAppName(app.name) === activeBase))));
                     const visual = app.logo
                       ? `<img class="app-logo" src="${esc(app.logo)}" alt="${esc(app.name)}" loading="lazy">`
                       : `<div class="app-monogram" style="background:${tileColor(app.name)}">${esc(tileInitials(app.name))}</div>`;
@@ -1094,7 +1165,9 @@ export class SamsungTizenLocalCard extends HTMLElement {
                   })
                   .join("")}
               </div>`
-            : `<div class="empty-msg" style="margin-top:8px">App list loads automatically once the On-TV Agent connects.</div>`
+            : allApps.length
+              ? `<div class="empty-msg" style="margin-top:8px">All installed apps are hidden in card settings.</div>`
+              : `<div class="empty-msg" style="margin-top:8px">App list loads automatically once the On-TV Agent connects.</div>`
         }
       </div>
     `;

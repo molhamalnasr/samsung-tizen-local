@@ -134,6 +134,7 @@ async def _build_card_payload(
             "power": tv.power.value,
             "input_source": tv.input_source,
             "foreground_app_id": tv.foreground_app.app_id if tv.foreground_app else None,
+            "foreground_native_app_id": coord.resolve_foreground_native_app_id(),
             "foreground_app_name": tv.foreground_app.name if tv.foreground_app else None,
             "daemon_connected": tv.daemon_connected,
             "ip_control_connected": tv.ip_control_connected,
