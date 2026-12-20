@@ -1064,16 +1064,21 @@
     // module script, so it is injected as text and older TVs (Chromium M63) never load it.
     function loadWrtService(cb) {
         var done = false;
+        var timer = null;
         function once() {
             if (done) {
                 return;
             }
             done = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
             window.removeEventListener("stl-wrt-service", once);
             cb(typeof window.stlWrtService === "function" ? window.stlWrtService : null);
         }
         window.addEventListener("stl-wrt-service", once);
-        setTimeout(once, 3000);
+        timer = setTimeout(once, 3000);
         try {
             var script = document.createElement("script");
             script.type = "module";
