@@ -232,6 +232,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._ambient_entered_ts: float = 0.0
         self._last_user_app: tuple[str, str, float] | None = None
         self._inferred_fg_app_id: str | None = None
+        # Native Tizen app id -> Samsung Store numeric appId, for apps listed by both
+        # the On-TV Agent and the :8002 Store list under the same name (e.g. BBC iPlayer).
+        self._store_app_ids: dict[str, str] = {}
         self._pending_launch_app_id: str | None = None
         self._pending_launch_ts: float = 0.0
         self._running_apps_initialized: bool = False
@@ -666,6 +669,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 continue
             name_lower = sname.casefold()
             base = self._base_app_name(sname)
+            for existing in apps:
+                if existing.app_id != sid and existing.name.strip().casefold() == name_lower:
+                    self._store_app_ids[existing.app_id] = sid
             if sid in known_ids or name_lower in known_names or (base and base in known_bases):
                 continue
             merged.append(candidate)
@@ -1647,11 +1653,21 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 if exact_bff.port_key and exact_bff.port_key in HDMI_KEY_FALLBACK:
                     source = exact_bff.port_key
 
-        # 1. Check installed apps by name or exact app_id
-        for app in self.tv_state.installed_apps:
-            if source in (app.name, app.app_id):
-                await self.async_launch_app(app.app_id)
-                return
+        # 1. Check installed apps by name or exact app_id. When several entries share the
+        # name (native agent id + Store appId), prefer the one with a Store appId.
+        matches = [app for app in self.tv_state.installed_apps if source in (app.name, app.app_id)]
+        if matches:
+            preferred = next(
+                (
+                    app
+                    for app in matches
+                    if app.app_id in self._store_app_ids
+                    or _NUMERIC_STORE_APP_RE.fullmatch(app.app_id)
+                ),
+                matches[0],
+            )
+            await self.async_launch_app(preferred.app_id)
+            return
 
         # 2. Try custom MobileBFF HDMI/TV input name (e.g. "PlayStation 5")
         normalized = source.upper().replace(" ", "")
@@ -1704,7 +1720,17 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
 
     async def async_launch_app(self, app_id: str) -> None:
         launched = False
-        if self.agent_client is not None and self.agent_client.connected:
+        # Some Store apps (e.g. BBC iPlayer on Tizen 5.0) are listed by the agent under a
+        # native id whose tizen.application.launch() succeeds without opening anything.
+        # Launch them by their Store appId over :8002, as the TV's own Smart Hub does.
+        store_id = self._store_app_ids.get(app_id)
+        if store_id:
+            try:
+                await self.ws_remote.async_launch_app(store_id)
+                launched = True
+            except WSRemoteError as exc:
+                _LOGGER.debug("Store launch of %s (%s) failed: %s", app_id, store_id, exc)
+        if not launched and self.agent_client is not None and self.agent_client.connected:
             try:
                 await self.agent_client.async_launch_app(app_id)
                 launched = True
