@@ -116,7 +116,7 @@ async def test_builtin_and_native_apps_keep_agent_path() -> None:
     await coord.async_select_source("Internet")
     assert [c.args[0] for c in agent_mock.async_launch_app.await_args_list] == [
         "com.samsung.tv.cobalt-yt",
-        "com.samsung.tv.coba.internet",
+        "org.tizen.browser",
     ]
     ws_mock.async_launch_app.assert_not_awaited()
 
