@@ -1789,7 +1789,8 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 _LOGGER.debug("Store launch of %s (%s) failed: %s", app_id, store_id, exc)
         if not launched and self.agent_client is not None and self.agent_client.connected:
             try:
-                await self.agent_client.async_launch_app(app_id)
+                aliases = dict(self.profile.agent_launch_aliases)
+                await self.agent_client.async_launch_app(aliases.get(app_id, app_id))
                 launched = True
             except TizenAgentError:
                 pass

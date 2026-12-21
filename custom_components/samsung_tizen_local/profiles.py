@@ -34,6 +34,8 @@ class TVProfile:
     supports_direct_volume_probe: bool = True
     default_sound_modes: tuple[str, ...] = DEFAULT_SOUND_MODES
     default_picture_modes: tuple[str, ...] = DEFAULT_PICTURE_MODES
+    # (listed app id, id that actually opens the app) for On-TV Agent launches.
+    agent_launch_aliases: tuple[tuple[str, str], ...] = ()
 
 
 TIZEN_5_2019 = TVProfile(
@@ -48,6 +50,8 @@ TIZEN_5_2019 = TVProfile(
     agent_port=DEFAULT_AGENT_PORT,
     default_sound_modes=("Standard", "Amplify"),
     default_picture_modes=("Dynamic", "Standard", "Natural", "Movie"),
+    # Launching com.samsung.tv.coba.internet reports success but opens nothing.
+    agent_launch_aliases=(("com.samsung.tv.coba.internet", "org.tizen.browser"),),
 )
 
 TIZEN_55_TO_9_2020PLUS = TVProfile(
