@@ -15,6 +15,7 @@ from custom_components.samsung_tizen_local.profiles import TIZEN_5_2019
 
 def _coordinator() -> tuple[SamsungTizenCoordinator, MagicMock, MagicMock]:
     ws_mock = MagicMock()
+    ws_mock.token = "ws-token"
     ws_mock.async_launch_app = AsyncMock()
     agent_mock = MagicMock()
     agent_mock.connected = True
@@ -38,12 +39,12 @@ def _coordinator() -> tuple[SamsungTizenCoordinator, MagicMock, MagicMock]:
 
 def _merge(coord: SamsungTizenCoordinator) -> list[AppInfo]:
     agent_apps = [
-        AppInfo(app_id="bbcipl.BBCiPlayer", name="BBC iPlayer"),
+        AppInfo(app_id="DqEoaplKlw.bbchybrid", name="BBC iPlayer"),
         AppInfo(app_id="xvvl3S1TT1.TizenTubeStandalone", name="TizenTube"),
     ]
     store_apps = [
-        {"appId": "3201601007670", "name": "BBC iPlayer"},
-        {"appId": "3201907018807", "name": "Netflix"},
+        {"appId": "3201601007670", "name": "BBC iPlayer", "app_type": 2},
+        {"appId": "3201907018807", "name": "Netflix", "app_type": 2},
     ]
     return coord._merge_store_apps(agent_apps, store_apps)
 
@@ -54,10 +55,10 @@ async def test_same_named_store_app_launches_by_store_id() -> None:
     merged = _merge(coord)
 
     # The native agent entry's Store appId is remembered.
-    assert coord._store_app_ids == {"bbcipl.BBCiPlayer": "3201601007670"}
+    assert coord._store_app_ids == {"DqEoaplKlw.bbchybrid": "3201601007670"}
     assert "3201907018807" in [a.app_id for a in merged]
 
-    await coord.async_launch_app("bbcipl.BBCiPlayer")
+    await coord.async_launch_app("DqEoaplKlw.bbchybrid")
     ws_mock.async_launch_app.assert_awaited_once_with("3201601007670")
     agent_mock.async_launch_app.assert_not_awaited()
 
@@ -78,9 +79,9 @@ async def test_store_launch_failure_falls_back_to_agent() -> None:
     _merge(coord)
     ws_mock.async_launch_app.side_effect = WSRemoteError("ws down")
 
-    await coord.async_launch_app("bbcipl.BBCiPlayer")
+    await coord.async_launch_app("DqEoaplKlw.bbchybrid")
     ws_mock.async_launch_app.assert_awaited_once_with("3201601007670")
-    agent_mock.async_launch_app.assert_awaited_once_with("bbcipl.BBCiPlayer")
+    agent_mock.async_launch_app.assert_awaited_once_with("DqEoaplKlw.bbchybrid")
 
 
 @pytest.mark.asyncio
@@ -91,3 +92,57 @@ async def test_select_source_by_name_uses_store_id() -> None:
     await coord.async_select_source("BBC iPlayer")
     ws_mock.async_launch_app.assert_awaited_once_with("3201601007670")
     agent_mock.async_launch_app.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_builtin_and_native_apps_keep_agent_path() -> None:
+    coord, ws_mock, agent_mock = _coordinator()
+    agent_apps = [
+        AppInfo(app_id="com.samsung.tv.cobalt-yt", name="YouTube"),
+        AppInfo(app_id="com.samsung.tv.coba.internet", name="Internet"),
+        AppInfo(app_id="AbCdEfGhIj.Example", name="Example"),
+        AppInfo(app_id="KlMnOpQrSt.Player", name="Player"),
+    ]
+    store_apps = [
+        {"appId": "111299001912", "name": "YouTube", "app_type": 2},
+        {"appId": "org.tizen.browser", "name": "Internet", "app_type": 4},
+        {"appId": "3201999999999", "name": "Example", "app_type": 4},
+        {"appId": "org.tizen.browser", "name": "Player", "app_type": 2},
+    ]
+    coord.tv_state.installed_apps = coord._merge_store_apps(agent_apps, store_apps)
+    assert coord._store_app_ids == {}
+
+    await coord.async_select_source("YouTube")
+    await coord.async_select_source("Internet")
+    assert [c.args[0] for c in agent_mock.async_launch_app.await_args_list] == [
+        "com.samsung.tv.cobalt-yt",
+        "com.samsung.tv.coba.internet",
+    ]
+    ws_mock.async_launch_app.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", [None, ""])
+async def test_unpaired_ws_skips_store_launch(token: str | None) -> None:
+    coord, ws_mock, agent_mock = _coordinator()
+    _merge(coord)
+    ws_mock.token = token
+
+    await coord.async_launch_app("DqEoaplKlw.bbchybrid")
+    ws_mock.async_launch_app.assert_not_awaited()
+    agent_mock.async_launch_app.assert_awaited_once_with("DqEoaplKlw.bbchybrid")
+
+
+def test_store_map_is_rebuilt_and_ignores_hidden_apps() -> None:
+    coord, _, _ = _coordinator()
+    _merge(coord)
+    assert coord._store_app_ids == {"DqEoaplKlw.bbchybrid": "3201601007670"}
+
+    store_apps = [{"appId": "3201601007670", "name": "BBC iPlayer", "app_type": 2}]
+    hidden = AppInfo(app_id="DqEoaplKlw.bbchybrid", name="BBC iPlayer", show=False)
+    coord._merge_store_apps([hidden], store_apps)
+    assert coord._store_app_ids == {}
+
+    _merge(coord)
+    coord._merge_store_apps([], store_apps)
+    assert coord._store_app_ids == {}

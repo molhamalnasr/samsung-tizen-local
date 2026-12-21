@@ -649,12 +649,19 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         known_ids: set[str] = set()
         known_names: set[str] = set()
         known_bases: set[str] = set()
+        # Rebuilt on every merge so uninstalled or hidden apps don't leave stale mappings.
+        store_map: dict[str, str] = {}
+        native_ids_by_name: dict[str, list[str]] = {}
         for existing in apps:
             if not is_user_launchable_app(existing):
                 continue
             known_ids.add(existing.app_id)
             if existing.name:
-                known_names.add(existing.name.strip().casefold())
+                existing_name = existing.name.strip().casefold()
+                known_names.add(existing_name)
+                # Built-in apps (YouTube, Internet, ...) launch reliably via the agent.
+                if existing.app_id not in BUILTIN_USER_APP_IDS:
+                    native_ids_by_name.setdefault(existing_name, []).append(existing.app_id)
                 base = self._base_app_name(existing.name)
                 if base:
                     known_bases.add(base)
@@ -669,9 +676,11 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 continue
             name_lower = sname.casefold()
             base = self._base_app_name(sname)
-            for existing in apps:
-                if existing.app_id != sid and existing.name.strip().casefold() == name_lower:
-                    self._store_app_ids[existing.app_id] = sid
+            # DEEP_LINK only works for numeric Store apps, not app_type 4 (native) entries.
+            if _NUMERIC_STORE_APP_RE.fullmatch(sid) and str(item.get("app_type")) != "4":
+                for native_id in native_ids_by_name.get(name_lower, []):
+                    if native_id != sid:
+                        store_map[native_id] = sid
             if sid in known_ids or name_lower in known_names or (base and base in known_bases):
                 continue
             merged.append(candidate)
@@ -679,6 +688,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             known_names.add(name_lower)
             if base:
                 known_bases.add(base)
+        self._store_app_ids = store_map
         return merged
 
     def _schedule_apps_refresh(self, *, min_interval: float = 15.0) -> None:
@@ -1722,9 +1732,10 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         launched = False
         # Some Store apps (e.g. BBC iPlayer on Tizen 5.0) are listed by the agent under a
         # native id whose tizen.application.launch() succeeds without opening anything.
-        # Launch them by their Store appId over :8002, as the TV's own Smart Hub does.
+        # Launch them by their Store appId over :8002. Skip this without a paired WS token,
+        # which would show an Allow prompt and time out before reaching the agent.
         store_id = self._store_app_ids.get(app_id)
-        if store_id:
+        if store_id and self.ws_remote.token:
             try:
                 await self.ws_remote.async_launch_app(store_id)
                 launched = True
