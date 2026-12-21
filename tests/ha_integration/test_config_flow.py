@@ -18,12 +18,14 @@ from custom_components.samsung_tizen_local.const import (
     CONF_AGENT_PORT,
     CONF_AGENT_TOKEN,
     CONF_KICKSTART_AGENT,
+    CONF_POLL_STORE_APPS,
     CONF_SOUNDBAR_HOST,
     CONF_SOUNDBAR_MODEL,
     CONF_SOUNDBAR_NAME,
     CONF_SOUNDBAR_PORT,
     CONF_SOUNDBAR_TOKEN,
     CONF_UNLINK_AGENT,
+    CONF_WS_TOKEN,
     DEFAULT_AGENT_PORT,
     DEFAULT_SOUNDBAR_PORT,
 )
@@ -341,3 +343,48 @@ async def test_agent_and_reconfigure_forms_use_password_selector_and_suggested_v
     unpaired_flow._async_suggest_soundbar_host = AsyncMock(return_value="")  # type: ignore[method-assign]
     unpaired_form: dict[str, Any] = await unpaired_flow.async_step_reconfigure()
     assert unpaired_form["description_placeholders"]["agent_status"].startswith("Not paired")
+
+
+@pytest.mark.asyncio
+async def test_reconfigure_toggles_poll_store_apps_and_repairs_ws_token() -> None:
+    """Reconfigure can disable :8002 Store-app polling and optionally re-pair WS token."""
+    entry = ConfigEntry(
+        entry_id="tv_entry",
+        data={
+            CONF_HOST: "192.168.1.100",
+            CONF_NAME: "Living room TV",
+            CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
+            CONF_WS_TOKEN: "old_ws_token",
+        },
+    )
+    flow = _make_flow(entry)
+    flow._async_suggest_soundbar_host = AsyncMock(return_value="")  # type: ignore[method-assign]
+
+    form: dict[str, Any] = await flow.async_step_reconfigure()
+    poll_marker, _ = _find_schema_field(form["data_schema"], CONF_POLL_STORE_APPS)
+    assert (
+        poll_marker.default() is True
+        if callable(poll_marker.default)
+        else poll_marker.default is True
+    )
+
+    with patch(
+        "custom_components.samsung_tizen_local.config_flow.SamsungWSRemoteClient.async_pair",
+        new_callable=AsyncMock,
+        return_value="fresh_ws_token",
+    ) as mock_ws_pair:
+        result: dict[str, Any] = await flow.async_step_reconfigure(
+            {
+                CONF_HOST: "192.168.1.100",
+                CONF_AGENT_PORT: DEFAULT_AGENT_PORT,
+                CONF_KICKSTART_AGENT: True,
+                CONF_POLL_STORE_APPS: False,
+                "re_pair_ws": True,
+                CONF_SOUNDBAR_PORT: DEFAULT_SOUNDBAR_PORT,
+            }
+        )
+
+    mock_ws_pair.assert_awaited_once()
+    assert result["type"] == "abort"
+    assert result["data"][CONF_POLL_STORE_APPS] is False
+    assert result["data"][CONF_WS_TOKEN] == "fresh_ws_token"

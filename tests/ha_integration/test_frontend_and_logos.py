@@ -556,6 +556,7 @@ async def test_refresh_apps_merges_store_apps_and_replaces_inferred_foreground()
         async_set_store_apps=AsyncMock(),
     )
     coord.agent_client = agent_mock  # type: ignore[assignment]
+    coord.ws_remote.set_token("paired-ws-token")
     coord.ws_remote.async_get_installed_apps = AsyncMock(  # type: ignore[method-assign]
         return_value=[
             {"appId": "111299001912", "name": "YouTube"},

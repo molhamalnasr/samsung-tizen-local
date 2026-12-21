@@ -48,7 +48,7 @@ from .adapters.tizen_agent import TizenAgentClient, TizenAgentError
 from .adapters.upnp_avtransport import UpnpAVTransportClient, UpnpAVTransportError
 from .adapters.upnp_volume import UpnpVolumeClient, UpnpVolumeError
 from .adapters.wol import async_send_wol
-from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteError
+from .adapters.ws_remote import SamsungWSRemoteClient, WSRemoteAuthError, WSRemoteError
 from .adapters.youtube_lounge import (
     YouTubeLoungeError,
     async_play_youtube_official,
@@ -66,6 +66,7 @@ from .const import (
     AMBIENT_SETTINGS_APP_ID,
     AMBIENT_SLEEP_OPTIONS,
     AMBIENT_SLEEP_SECONDS,
+    CONF_WS_TOKEN,
     DEFAULT_AGENT_APP_ID,
     DEFAULT_HDMI_SOURCES,
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -184,6 +185,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         agent_token: str | None = None,
         upnp_port: int | None = None,
         kickstart_agent: bool = True,
+        poll_store_apps: bool = True,
         agent_app_id: str = DEFAULT_AGENT_APP_ID,
         poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
         config_entry: Any | None = None,
@@ -214,7 +216,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self.mac = mac
         self.profile = profile
         self.kickstart_agent = kickstart_agent
+        self.poll_store_apps = poll_store_apps
         self.agent_app_id = agent_app_id
+        self._ws_store_apps_auth_blocked = False
         self._last_kickstart_ts = 0.0
         self._last_apps_refresh_ts = 0.0
         self._apps_refresh_in_flight = False
@@ -274,6 +278,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             token=ws_token,
             name="HomeAssistantLocal",
             session=session,
+            on_token=self._handle_ws_token,
         )
         self.art_mode = art_mode or SamsungFrameArtClient(
             host,
@@ -281,7 +286,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             token=ws_token,
             name="HomeAssistantLocal",
             session=session,
-            on_token=self.ws_remote.set_token,
+            on_token=self._handle_ws_token,
         )
         self.mobilebff = mobilebff or SamsungMobileBFFClient(
             host,
@@ -289,7 +294,7 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
             token=ws_token,
             name="HomeAssistantLocal",
             session=session,
-            on_token=self.ws_remote.set_token,
+            on_token=self._handle_ws_token,
         )
         self.upnp_volume = upnp_volume or UpnpVolumeClient(
             host, port=upnp_port or profile.upnp_port, session=session
@@ -351,6 +356,28 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
         self._revoke_display_tokens()
         if self.agent_client is not None:
             await self.agent_client.async_stop()
+
+    def _handle_ws_token(self, token: str) -> None:
+        """Sync a captured/rotated :8002 token across WS adapters and persist it to HA."""
+        cleaned = token.strip() if isinstance(token, str) else ""
+        if not cleaned:
+            return
+        self.ws_remote.set_token(cleaned)
+        if hasattr(self, "art_mode"):
+            self.art_mode.set_token(cleaned)
+        if hasattr(self, "mobilebff"):
+            self.mobilebff.set_token(cleaned)
+        self._ws_store_apps_auth_blocked = False
+        if (
+            self.config_entry is not None
+            and self.config_entry.data.get(CONF_WS_TOKEN) != cleaned
+            and hasattr(self.hass, "config_entries")
+            and hasattr(self.hass.config_entries, "async_update_entry")
+        ):
+            self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                data={**self.config_entry.data, CONF_WS_TOKEN: cleaned},
+            )
 
     def _record_contact(self, event: str, detail: str = "") -> None:
         self.contact_log.append(
@@ -709,8 +736,27 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                     _LOGGER.debug("Could not refresh installed apps from agent: %s", exc)
 
             store_apps: list[dict[str, Any]] = []
-            with contextlib.suppress(WSRemoteError):
-                store_apps = await self.ws_remote.async_get_installed_apps()
+            if (
+                self.poll_store_apps
+                and self.ws_remote.token
+                and not self._ws_store_apps_auth_blocked
+            ):
+                try:
+                    store_apps = await self.ws_remote.async_get_installed_apps()
+                except WSRemoteAuthError as exc:
+                    self._ws_store_apps_auth_blocked = True
+                    self._record_contact("ws_store_apps_auth_error", "token rejected or timed out")
+                    _LOGGER.warning(
+                        "Pausing background :8002 Smart Hub app sync on %s after authorization "
+                        "rejection/timeout to avoid repeated TV permission prompts (%s). Re-pair "
+                        "WebSocket Remote or disable Smart Hub app sync in Reconfigure.",
+                        self.host,
+                        exc,
+                    )
+                except WSRemoteError as exc:
+                    _LOGGER.debug(
+                        "Could not refresh Smart Hub store apps on %s: %s", self.host, exc
+                    )
 
             if store_apps:
                 apps = self._merge_store_apps(apps, store_apps)

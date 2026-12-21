@@ -16,6 +16,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .venv/
+uv.lock
 node_modules/
 .DS_Store
 
