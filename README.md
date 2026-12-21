@@ -87,11 +87,15 @@
 
 | Device Type | Tested Model | OS / Firmware | Status |
 | :--- | :--- | :--- | :--- |
-| **Samsung Smart TV** | `GQ55Q70RGTXZG` (Q70R) | Tizen `5.0` (`19_MUSEM_QTV`) | ✅ Verified (daily-driver stable) |
+| **Samsung Smart TV** | `GQ55Q70RGTXZG` (2019 Q70R, 55") | Tizen `5.0` (`19_MUSEM_QTV`) | ✅ Verified (daily-driver stable: `:1515`, `:8765`, `:8002`, WoL, Q-Symphony) |
+| **Samsung Smart TV** | `QE49Q70RATXXU` (2019 Q70R, 49") | Tizen `5.0` (`19_MUSEM_QTV`) | ✅ Verified (`:1515` IP Control, `:8765` Agent, app launch, WoL) |
+| **Samsung Smart TV** | `QN65Q90RAGXZS` (2019 Q90R, 65") | Tizen `5.0` (`19_MUSEM_QTV`) | ✅ Verified (`:8765` Agent, running & foreground app tracking) |
+| **Samsung Smart TV** | `QE75QN900BTXXU` (2022 QN900B 8K, 75") | Tizen `6.5` (`22_OSCARP_8K`) | ✅ Verified (`:1516` IP Control, `:8765` Agent, app launch, WoL; `mobilebff` empty & foreground app mostly `unknown` on tested firmware) |
+| **Samsung Smart TV** | `QN77S95HAEXZS` (2026 S95H OLED, 77") | Tizen `10` (`26_RSM_QD_ATA`) | ✅ Verified (`:1516` IP Control, `:8765` Agent via `wrt:service`, WoL + standby wake) |
 | **Samsung Soundbar** | `HW-Q810GD` (Q-Series) | `SAT-MT8532D24WWC-1072.1` | ✅ Verified (`:1516` + Q-Symphony) |
-| **Home Assistant** | Home Assistant OS (Pi 5) | HA Core `2025` / `2026+` | ✅ Verified |
+| **Home Assistant** | Home Assistant OS (Pi 5) & Container/Podman | HA Core `2025` / `2026+` | ✅ Verified |
 
-- **2020–2025+ Samsung TVs (Tizen `5.5` – `9+`):** Support for `:1516` IP Control is built in, though physical hardware verification by the community is still welcome. If you test another model, please submit a [Device Compatibility report](./.github/ISSUE_TEMPLATE/device_compatibility.yml).
+- **2020–2026 Samsung TVs (Tizen `5.5` – `10`):** Support for `:1516` IP Control and Tizen 9/10 `wrt:service` agent startup is built in, with community verification across Tizen `5.0`, `6.5`, and `10`. Additional hardware reports are always welcome — submit a [Device Compatibility report](./.github/ISSUE_TEMPLATE/device_compatibility.yml).
 - **Legacy WAM Soundbars (`:56001`):** Pre-2019/2020 Multiroom speakers without `:1516` IP Control are not currently supported.
 
 ---
