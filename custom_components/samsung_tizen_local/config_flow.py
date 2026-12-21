@@ -34,6 +34,7 @@ from .const import (
     CONF_IP_CONTROL_TOKEN,
     CONF_KICKSTART_AGENT,
     CONF_MAC,
+    CONF_POLL_STORE_APPS,
     CONF_PROFILE_ID,
     CONF_SOUNDBAR_HOST,
     CONF_SOUNDBAR_MODEL,
@@ -387,6 +388,13 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             token = (user_input.get(CONF_AGENT_TOKEN) or "").strip()
             unlink_agent = bool(user_input.get(CONF_UNLINK_AGENT, False))
             kickstart = bool(user_input.get(CONF_KICKSTART_AGENT, True))
+            poll_store_apps = bool(
+                user_input.get(
+                    CONF_POLL_STORE_APPS,
+                    entry.data.get(CONF_POLL_STORE_APPS, True),
+                )
+            )
+            re_pair_ws = bool(user_input.get("re_pair_ws", False))
             sb_host = (user_input.get(CONF_SOUNDBAR_HOST) or "").strip()
             sb_port = int(user_input.get(CONF_SOUNDBAR_PORT) or DEFAULT_SOUNDBAR_PORT)
 
@@ -406,6 +414,21 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             sb_updates: dict[str, Any] = {}
             if sb_host and not sb_unchanged:
                 sb_updates = await self._async_probe_and_pair_soundbar(sb_host, sb_port, errors)
+
+            new_ws_token = ""
+            if not errors and re_pair_ws:
+                ws_port = int(entry.data.get(CONF_WS_PORT) or DEFAULT_WS_PORT)
+                ws = SamsungWSRemoteClient(
+                    host,
+                    port=ws_port,
+                    session=async_get_clientsession(self.hass),
+                )
+                try:
+                    ws_token = await ws.async_pair()
+                    if ws_token:
+                        new_ws_token = ws_token
+                except WSRemoteError:
+                    errors["base"] = "ws_pair_failed"
 
             resolved_token = ""
             if not errors and not unlink_agent and (pair_code or token):
@@ -433,6 +456,9 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 new_data[CONF_HOST] = host
                 new_data[CONF_AGENT_PORT] = port
                 new_data[CONF_KICKSTART_AGENT] = kickstart
+                new_data[CONF_POLL_STORE_APPS] = poll_store_apps
+                if new_ws_token:
+                    new_data[CONF_WS_TOKEN] = new_ws_token
                 if unlink_agent:
                     new_data.pop(CONF_AGENT_TOKEN, None)
                 elif resolved_token:
@@ -483,6 +509,11 @@ class SamsungTizenLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_KICKSTART_AGENT,
                     default=entry.data.get(CONF_KICKSTART_AGENT, True),
                 ): bool,
+                vol.Optional(
+                    CONF_POLL_STORE_APPS,
+                    default=entry.data.get(CONF_POLL_STORE_APPS, True),
+                ): bool,
+                vol.Optional("re_pair_ws", default=False): bool,
                 sb_host_key: str,
                 vol.Optional(
                     CONF_SOUNDBAR_PORT,

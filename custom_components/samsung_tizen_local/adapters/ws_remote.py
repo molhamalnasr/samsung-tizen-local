@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 import ssl
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import aiohttp
@@ -16,6 +16,13 @@ from ..const import DEFAULT_WS_PORT
 
 class WSRemoteError(Exception):
     """Error communicating with Samsung WS remote endpoint."""
+
+
+class WSRemoteAuthError(WSRemoteError):
+    """TV rejected or timed out waiting for :8002 WebSocket authorization."""
+
+
+_AUTH_REJECT_EVENTS = frozenset({"ms.channel.unauthorized", "ms.channel.timeOut"})
 
 
 class SamsungWSRemoteClient:
@@ -29,12 +36,14 @@ class SamsungWSRemoteClient:
         token: str | None = None,
         name: str = "HomeAssistantLocal",
         session: aiohttp.ClientSession | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> None:
         self._host = host
         self._port = port
         self._token = token
         self._name = name
         self._external_session = session
+        self._on_token = on_token
 
     @property
     def token(self) -> str | None:
@@ -64,6 +73,18 @@ class SamsungWSRemoteClient:
             return aiohttp.ClientWSTimeout(ws_close=seconds)
         return seconds
 
+    def _capture_token(self, msg: Any) -> str | None:
+        if not isinstance(msg, dict):
+            return None
+        data = msg.get("data")
+        token = data.get("token") if isinstance(data, dict) else None
+        if isinstance(token, str) and token:
+            self._token = token
+            if self._on_token is not None:
+                self._on_token(token)
+            return token
+        return None
+
     async def async_pair(self, *, timeout: float = 30.0) -> str | None:
         """Connect to :8002 without token to trigger Allow popup and capture token."""
         own_session = self._external_session is None
@@ -74,16 +95,23 @@ class SamsungWSRemoteClient:
                 ssl=self._ssl_context(),
                 timeout=self._ws_timeout(timeout),
             ) as ws:
-                msg = await ws.receive_json(timeout=timeout)
-                if isinstance(msg, dict):
-                    data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
-                    token = data.get("token")
-                    if isinstance(token, str) and token:
-                        self._token = token
-                        return token
-                    if msg.get("event") == "ms.channel.connect":
-                        return self._token
-                return None
+                async with asyncio.timeout(timeout):
+                    while True:
+                        msg = await ws.receive_json(timeout=timeout)
+                        if not isinstance(msg, dict):
+                            continue
+                        event = msg.get("event")
+                        if event in _AUTH_REJECT_EVENTS:
+                            raise WSRemoteAuthError(
+                                f"WebSocket remote pairing rejected by {self._host}:{self._port}"
+                            ) from None
+                        token = self._capture_token(msg)
+                        if token:
+                            return token
+                        if event == "ms.channel.connect":
+                            return self._token
+        except WSRemoteAuthError:
+            raise
         except (aiohttp.ClientError, TimeoutError, ValueError):
             raise WSRemoteError(
                 f"WebSocket remote pairing failed for {self._host}:{self._port}"
@@ -113,14 +141,20 @@ class SamsungWSRemoteClient:
                 timeout=self._ws_timeout(timeout),
             ) as ws:
                 connect_msg = await ws.receive_json(timeout=timeout)
-                if isinstance(connect_msg, dict):
-                    data = connect_msg.get("data")
-                    if isinstance(data, dict) and isinstance(data.get("token"), str):
-                        self._token = data["token"]
+                if (
+                    isinstance(connect_msg, dict)
+                    and connect_msg.get("event") in _AUTH_REJECT_EVENTS
+                ):
+                    raise WSRemoteAuthError(
+                        f"WebSocket remote authorization rejected by {self._host}:{self._port}"
+                    ) from None
+                self._capture_token(connect_msg)
                 for idx, payload in enumerate(payloads):
                     if idx > 0 and delay > 0:
                         await asyncio.sleep(delay)
                     await ws.send_json(payload)
+        except WSRemoteAuthError:
+            raise
         except (aiohttp.ClientError, TimeoutError, ValueError):
             raise WSRemoteError(
                 f"WebSocket remote command failed for {self._host}:{self._port}"
@@ -255,11 +289,20 @@ class SamsungWSRemoteClient:
                 ssl=self._ssl_context(),
                 timeout=self._ws_timeout(timeout),
             ) as ws:
-                connect_msg = await ws.receive_json(timeout=timeout)
-                if isinstance(connect_msg, dict):
-                    data = connect_msg.get("data")
-                    if isinstance(data, dict) and isinstance(data.get("token"), str):
-                        self._token = data["token"]
+                try:
+                    connect_msg = await ws.receive_json(timeout=timeout)
+                except TimeoutError:
+                    raise WSRemoteAuthError(
+                        f"WebSocket authorization handshake timed out on {self._host}:{self._port}"
+                    ) from None
+                if (
+                    isinstance(connect_msg, dict)
+                    and connect_msg.get("event") in _AUTH_REJECT_EVENTS
+                ):
+                    raise WSRemoteAuthError(
+                        f"WebSocket authorization rejected by {self._host}:{self._port}"
+                    ) from None
+                self._capture_token(connect_msg)
                 await ws.send_json(
                     {
                         "method": "ms.channel.emit",
@@ -273,6 +316,8 @@ class SamsungWSRemoteClient:
                         if isinstance(raw, list):
                             return [item for item in raw if isinstance(item, dict)]
                 return []
+        except WSRemoteAuthError:
+            raise
         except (aiohttp.ClientError, TimeoutError, ValueError):
             raise WSRemoteError(
                 f"WebSocket installed apps query failed for {self._host}:{self._port}"

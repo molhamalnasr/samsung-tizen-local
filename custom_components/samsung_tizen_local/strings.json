@@ -51,6 +51,8 @@
           "agent_token": "Agent Bearer Token (optional, leave empty to keep current)",
           "unlink_agent": "Unlink On-TV Agent (remove stored token)",
           "kickstart_agent": "Auto-launch agent via :8001 if disconnected while TV is ON",
+          "poll_store_apps": "Sync Smart Hub Store apps via :8002 WebSocket (disable if TV repeats permission prompts)",
+          "re_pair_ws": "Re-pair WebSocket Remote (:8002) now (keep TV remote handy)",
           "soundbar_host": "Linked Samsung Soundbar IP (optional, :1516)",
           "soundbar_port": "Soundbar IP Control Port"
         }

@@ -20,6 +20,7 @@ from .const import (
     CONF_IP_CONTROL_TOKEN,
     CONF_KICKSTART_AGENT,
     CONF_MAC,
+    CONF_POLL_STORE_APPS,
     CONF_PROFILE_ID,
     CONF_SOUNDBAR_HOST,
     CONF_SOUNDBAR_MODEL,
@@ -64,6 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         agent_token=options.get(CONF_AGENT_TOKEN, data.get(CONF_AGENT_TOKEN)),
         upnp_port=data.get(CONF_UPNP_PORT, profile.upnp_port),
         kickstart_agent=options.get(CONF_KICKSTART_AGENT, data.get(CONF_KICKSTART_AGENT, True)),
+        poll_store_apps=options.get(CONF_POLL_STORE_APPS, data.get(CONF_POLL_STORE_APPS, True)),
         agent_app_id=data.get(CONF_AGENT_APP_ID, DEFAULT_AGENT_APP_ID),
         soundbar_host=options.get(CONF_SOUNDBAR_HOST, data.get(CONF_SOUNDBAR_HOST)),
         soundbar_port=options.get(
