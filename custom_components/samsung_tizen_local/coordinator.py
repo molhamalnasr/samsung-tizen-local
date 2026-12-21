@@ -87,6 +87,12 @@ from .profiles import TVProfile
 
 _LOGGER = logging.getLogger(__name__)
 
+# App id -> Store appId, for apps the agent can't open on TVs that return no Store list.
+KNOWN_STORE_APP_IDS: dict[str, str] = {
+    "DqEoaplKlw.bbchybrid": "3201601007670",  # BBC iPlayer
+    "3201601007670": "3201601007670",
+}
+
 _NUMERIC_STORE_APP_RE = re.compile(r"^\d{8,}$")
 _PKG_USER_APP_RE = re.compile(r"^[A-Za-z0-9]{10}\.")
 
@@ -1787,6 +1793,9 @@ class SamsungTizenCoordinator(DataUpdateCoordinator[TVState]):
                 launched = True
             except WSRemoteError as exc:
                 _LOGGER.debug("Store launch of %s (%s) failed: %s", app_id, store_id, exc)
+        elif not store_id and (known_id := KNOWN_STORE_APP_IDS.get(app_id)):
+            # Some TVs return no Store list, so there is no mapping to use. :8001 needs no token.
+            launched = await self.rest_client.async_kickstart_app(known_id, timeout=5.0)
         if not launched and self.agent_client is not None and self.agent_client.connected:
             try:
                 aliases = dict(self.profile.agent_launch_aliases)

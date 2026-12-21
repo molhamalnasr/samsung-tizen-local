@@ -55,13 +55,22 @@ class SamsungRestInfoClient:
         return PowerState.ON
 
     async def async_kickstart_app(self, app_id: str, *, timeout: float = 3.0) -> bool:
-        """Launch a Tizen app via POST http://<host>:8001/api/v2/applications/<app_id>."""
+        """Launch a Tizen app via POST http://<host>:8001/api/v2/applications/<app_id>.
+
+        Some TVs open the app but answer late or never, so a reply timeout on an established
+        connection counts as sent. Callers must not launch again in that case.
+        """
         url = f"http://{self._host}:{self._port}/api/v2/applications/{app_id}"
         own_session = self._external_session is None
         session = self._external_session or aiohttp.ClientSession()
+        client_timeout = aiohttp.ClientTimeout(
+            total=None, connect=timeout, sock_connect=timeout, sock_read=timeout
+        )
         try:
-            async with session.post(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+            async with session.post(url, timeout=client_timeout) as resp:
                 return 200 <= resp.status < 300
+        except aiohttp.ServerTimeoutError as exc:
+            return isinstance(exc, aiohttp.SocketTimeoutError)
         except (aiohttp.ClientError, TimeoutError):
             return False
         finally:
