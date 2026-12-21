@@ -1050,21 +1050,95 @@
         }
     });
 
+    function platformMajor() {
+        try {
+            return parseInt(tizen.systeminfo.getCapability("http://tizen.org/feature/platform.version"), 10) || 0;
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    // Tizen 9 and later do not start a web service through the service app control:
+    // the call succeeds but the service never runs. There it has to be started with the
+    // Service class of the wrt:service module. That module is only reachable from a
+    // module script, so it is injected as text and older TVs (Chromium M63) never load it.
+    function loadWrtService(cb) {
+        var done = false;
+        var timer = null;
+        function once() {
+            if (done) {
+                return;
+            }
+            done = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            window.removeEventListener("stl-wrt-service", once);
+            cb(typeof window.stlWrtService === "function" ? window.stlWrtService : null);
+        }
+        window.addEventListener("stl-wrt-service", once);
+        timer = setTimeout(once, 3000);
+        try {
+            var script = document.createElement("script");
+            script.type = "module";
+            script.text = "import { Service } from 'wrt:service'; window.stlWrtService = Service; window.dispatchEvent(new Event('stl-wrt-service'));";
+            script.onerror = once;
+            document.body.appendChild(script);
+        } catch (e) {
+            once();
+        }
+    }
+
+    function startService(serviceId, onDone) {
+        function viaAppControl() {
+            try {
+                tizen.application.launchAppControl(
+                    new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
+                    serviceId,
+                    function () {
+                        onDone();
+                    },
+                    function (err) {
+                        onDone(err && err.message ? err.message : String(err));
+                    }
+                );
+            } catch (e) {
+                onDone(e && e.message ? e.message : String(e));
+            }
+        }
+        if (platformMajor() < 9) {
+            viaAppControl();
+            return;
+        }
+        loadWrtService(function (Service) {
+            if (!Service) {
+                viaAppControl();
+                return;
+            }
+            try {
+                var started = new Service(serviceId).start();
+                if (started && typeof started.then === "function") {
+                    started.then(function () {
+                        onDone();
+                    }, function () {
+                        viaAppControl();
+                    });
+                } else {
+                    onDone();
+                }
+            } catch (e) {
+                viaAppControl();
+            }
+        });
+    }
+
     try {
         var pkgId = tizen.application.getCurrentApplication().appInfo.packageId;
-        var serviceId = pkgId + ".AgentService";
-        tizen.application.launchAppControl(
-            new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
-            serviceId,
-            function () {
-                pollDisplay();
-                pollStatus();
-            },
-            function (err) {
-                pollDisplay();
-                pollStatus(err && err.message ? err.message : String(err));
-            }
-        );
+        startService(pkgId + ".AgentService", function (errMsg) {
+            pollDisplay();
+            pollStatus(errMsg);
+        });
     } catch (e) {
         pollDisplay();
         pollStatus(e && e.message ? e.message : String(e));
